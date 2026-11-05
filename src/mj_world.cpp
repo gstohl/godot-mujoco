@@ -118,24 +118,22 @@ static bool gmj_vfs_add(mjVFS *vfs, const String &key, const PackedByteArray &by
 // relative to the model's base directory. Skips editor/VCS/addon dirs and
 // binaries MuJoCo cannot consume.
 static void gmj_add_dir_to_vfs(mjVFS *vfs, const String &dir, const String &rel_prefix, int &added) {
-	Ref<DirAccess> da = DirAccess::open(dir);
-	if (da.is_null()) {
-		return;
-	}
-	da->list_dir_begin();
-	String fn = da->get_next();
-	while (!fn.is_empty()) {
-		if (da->current_is_dir()) {
-			if (!gmj_should_skip_dir(fn)) {
-				gmj_add_dir_to_vfs(vfs, dir.path_join(fn), rel_prefix + fn + String("/"), added);
-			}
-		} else if (!gmj_should_skip_file(fn)) {
-			const PackedByteArray b = FileAccess::get_file_as_bytes(dir.path_join(fn));
-			gmj_vfs_add(vfs, rel_prefix + fn, b, added);
+	// Static queries avoid wrapping a platform-specific DirAccess instance.
+	const PackedStringArray directories = DirAccess::get_directories_at(dir);
+	for (int64_t i = 0; i < directories.size(); ++i) {
+		const String name = directories[i];
+		if (!gmj_should_skip_dir(name)) {
+			gmj_add_dir_to_vfs(vfs, dir.path_join(name), rel_prefix + name + String("/"), added);
 		}
-		fn = da->get_next();
 	}
-	da->list_dir_end();
+	const PackedStringArray files = DirAccess::get_files_at(dir);
+	for (int64_t i = 0; i < files.size(); ++i) {
+		const String name = files[i];
+		if (!gmj_should_skip_file(name)) {
+			const PackedByteArray b = FileAccess::get_file_as_bytes(dir.path_join(name));
+			gmj_vfs_add(vfs, rel_prefix + name, b, added);
+		}
+	}
 }
 
 static String gmj_xml_from_bytes(const PackedByteArray &bytes) {
