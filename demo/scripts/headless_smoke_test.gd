@@ -77,7 +77,7 @@ func _ready() -> void:
 	# Multi-file MJCF: <include> + a mesh asset in a subdirectory, resolved via VFS.
 	var w3 := MjWorld.new()
 	add_child(w3)
-	var multifile_ok := w3.load_model("res://models/composite/scene.xml") and w3.get_nbody() == 2
+	var multifile_ok := w3.load_model("res://models/multifile/scene.xml") and w3.get_nbody() == 2
 	print("multifile_ok=%s (err='%s')" % [str(multifile_ok), w3.get_last_error()])
 
 	# Loud error handling: a wrong-sized set_qpos must be rejected (returns false).
@@ -103,9 +103,9 @@ func _ready() -> void:
 
 	# Scoped VFS: a single-file model must not ingest the rest of models/.
 	var vfs_pendulum := world.get_last_vfs_files()
-	var vfs_composite := w3.get_last_vfs_files()
+	var vfs_multifile := w3.get_last_vfs_files()
 	var vfs_single: bool = vfs_pendulum == 1
-	var vfs_multi: bool = vfs_composite >= 3 and vfs_composite < 20
+	var vfs_multi: bool = vfs_multifile >= 3 and vfs_multifile < 20
 
 	# free_model() clears last_error and is_ready().
 	world.free_model()
@@ -116,7 +116,7 @@ func _ready() -> void:
 		str(strload_ok), str(bad_rejected), str(name_roundtrip), str(step0_noop)])
 	print("checks: sig=%s path_reload=%s vfs_single=%s vfs_multi=%s free_clears=%s vfs_files(p/c)=%d/%d" % [
 		str(sig_ok), str(path_reload_ok), str(vfs_single), str(vfs_multi), str(free_clears),
-		vfs_pendulum, vfs_composite])
+		vfs_pendulum, vfs_multifile])
 
 	var passed: bool = moved and body_id >= 0 and sensor_matches_qpos \
 		and strload_ok and multifile_ok and bad_rejected and name_roundtrip and step0_noop \

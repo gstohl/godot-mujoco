@@ -1,4 +1,4 @@
-<mujoco model="composite">
+<mujoco model="multifile">
   <compiler meshdir="assets"/>
   <asset>
     <mesh name="box" file="box.obj"/>

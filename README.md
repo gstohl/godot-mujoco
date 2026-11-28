@@ -238,7 +238,7 @@ src/                               # C++ GDExtension (MjWorld, registration)
 demo/                              # standard Godot project (GDScript)
   addons/godot_mujoco/*.gdextension
   Main.tscn / HeadlessTest.tscn / ChaosPendulum.tscn / VisualDebug.tscn
-  models/                          # pendulum, double pendulum, contacts, composite MJCF
+  models/                          # pendulum, double pendulum, contacts, multi-file MJCF
 scripts/                           # cloud setup, mobile builds, version pins
 ```
 
@@ -285,7 +285,7 @@ game, not just the editor. It walks the MJCF for `<include file>`, compiler
 `meshdir` / `texturedir` / `assetdir`, and `file="..."` assets, and copies only
 those into the VFS (skipping `.godot`, `addons/`, and binaries). A model next to
 the rest of the project does **not** pull the whole tree into RAM. See
-[`demo/models/composite/`](demo/models/composite) for an `<include>` + mesh
+[`demo/models/multifile/`](demo/models/multifile) for an `<include>` + mesh
 example.
 
 - For an exported game, add your `.xml`/`.mjcf` **and referenced assets** (meshes,
@@ -359,6 +359,31 @@ Requires the iPhoneOS SDK (`xcrun --sdk iphoneos --show-sdk-path`) and
 **iOS 14+** (MuJoCo's thread pool uses `std::condition_variable` APIs that
 Apple gated at 14.0). The extension is a `.dylib` plus `libmujoco.dylib`;
 codesign / XCFramework packaging for an App Store export is still a follow-up.
+
+## Upgrading models to MuJoCo 4.0
+
+The extension now bundles MuJoCo 4.0.1. The `MjWorld` API is unchanged, but
+MuJoCo 4.0 itself dropped or changed a few MJCF features, so a model that loaded
+under 3.x can fail to load (check `get_last_error()` / the `load_failed` signal)
+or simulate differently:
+
+| 3.x feature | Status in 4.0 | What to do |
+| --- | --- | --- |
+| `<composite>` element | Removed | Use a 1D `<flexcomp dim="1">` (`type="grid"` with `count` + `spacing`, `type="circle"` for loops, or `type="direct"` with `point`). Add `<edge equality="true"/>` to keep it inextensible. |
+| `cable` plugin (`mujoco.elasticity.cable`) | Removed | Same `flexcomp`, with `<elasticity young="..." shear="..."/>` in place of the plugin's `bend` / `twist`, and `<pin id="..."/>` in place of `initial`. Use `integrator="discrete"`, `Euler` or `RK4`. |
+| `<equality><flexvert>` | Removed | Use the flex `<edge equality="true"/>` constraint. |
+| Tendon `sidesite` | New wrapping rule | Place side sites near the middle of the wrapped arc so endpoints never cross the ray opposite the side site. |
+| `RK4` with ball / free joints | Now 4th-order accurate for orientations | No change needed; trajectories differ slightly from 3.x. |
+
+Rods built from a 1D `flexcomp` also get per-edge twist joints, which changes
+`nq` / `nv` and the `qpos` layout, so look bodies and joints up by name
+(`body_id()`, `joint_id()`) rather than by index, and re-record any saved states.
+
+None of the bundled demo models use these features. The full list, with
+migration details, is in the
+[MuJoCo changelog](https://mujoco.readthedocs.io/en/latest/changelog.html). To
+stay on the old engine instead, build with `-DMUJOCO_VERSION=3.12.0` (desktop only); its
+checksums are still pinned.
 
 ## Keeping dependencies up to date
 
