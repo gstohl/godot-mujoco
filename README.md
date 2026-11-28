@@ -55,7 +55,7 @@ cmake --build build -j
 
 This will:
 
-1. Download the pinned prebuilt **MuJoCo** release (default `3.12.0`) and verify
+1. Download the pinned prebuilt **MuJoCo** release (default `4.0.1`) and verify
    its SHA-256. All shipped archives (Linux x86_64/aarch64, Windows x86_64) are
    pinned; fetching an unpinned archive fails unless `-DGMJ_ALLOW_UNVERIFIED=ON`.
 2. Fetch and build **godot-cpp** (`godot-4.5-stable`, forward-compatible with
@@ -63,7 +63,7 @@ This will:
 3. Build the extension and **stage everything** into
    `demo/addons/godot_mujoco/bin/`:
    - `libgodot_mujoco.<platform>.<target>.<arch>.so|.dylib|.dll`
-   - the MuJoCo runtime (`libmujoco.so.3.12.0`, etc.)
+   - the MuJoCo runtime (`libmujoco.so.4.0.1`, etc.)
 
 For an **exported game** you also need the release variant (the `.gdextension`
 maps release feature tags to `*.template_release.*`):
@@ -78,7 +78,7 @@ cmake --build build-release -j
 
 ### Useful CMake options
 
-- `-DMUJOCO_VERSION=3.12.0` — MuJoCo release to fetch.
+- `-DMUJOCO_VERSION=4.0.1` — MuJoCo release to fetch.
 - `-DGODOT_CPP_TAG=godot-4.5-stable` — godot-cpp tag to build against.
 - `-DGODOTCPP_TARGET=template_debug|template_release` — build variant.
 - `-DGMJ_ADDON_BIN=/path/to/bin` — where to stage the built binaries.
@@ -179,7 +179,7 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
 
 ```gdscript
 print(world.get_debug_info())
-# { "mujoco_version": "3.12.0", "time": 1.5, "timestep": 0.01,
+# { "mujoco_version": "4.0.1", "time": 1.5, "timestep": 0.01,
 #   "nq": 1, "nv": 1, "nu": 1, "nbody": 2, "njnt": 1, "nsensor": 2,
 #   "ncon": 0, "energy": { "potential": 24.3, "kinetic": 902.5, "total": 926.8 },
 #   "warnings": {  } }
@@ -299,7 +299,7 @@ example.
 - **Linux aarch64 / Windows x86_64** — official archives are checksum-pinned;
   CI builds both (arm64 also runs the headless smoke).
 - **macOS** — the official release is a `.dmg` CMake can't extract; download and
-  mount it, then build with `-DGMJ_MUJOCO_ROOT=/path/to/mujoco-3.12.0`. The
+  mount it, then build with `-DGMJ_MUJOCO_ROOT=/path/to/mujoco-4.0.1`. The
   `.gdextension` expects `libgodot_mujoco.macos.template_*.arm64|x86_64.dylib`
   plus `libmujoco.dylib` / `libmujoco.<ver>.dylib`.
 - **Android arm64 / iOS arm64** — from-source cross-compile, proven in CI as

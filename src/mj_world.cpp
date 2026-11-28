@@ -622,7 +622,7 @@ Transform3D MjWorld::body_world_transform(int body_index) const {
 }
 
 String MjWorld::get_mujoco_version() const {
-	// mj_versionString() returns the full semantic version (e.g. "3.12.0").
+	// mj_versionString() returns the full semantic version (e.g. "4.0.1").
 	return String::utf8(mj_versionString());
 }
 
