@@ -6,7 +6,7 @@ include(FetchContent)
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
-set(MUJOCO_VERSION "3.12.0" CACHE STRING "MuJoCo release version to fetch")
+set(MUJOCO_VERSION "4.0.1" CACHE STRING "MuJoCo release version to fetch")
 set(GODOT_CPP_TAG "godot-4.5-stable" CACHE STRING "godot-cpp git tag to build against")
 
 # Where the built extension + MuJoCo runtime are staged so the demo project
@@ -46,10 +46,12 @@ configure_file(
 set(GMJ_MUJOCO_FROM_SOURCE_TARGET FALSE)
 
 if(GMJ_BUILD_MUJOCO_FROM_SOURCE)
-    # Source tarball (not the desktop binary archive). Hash is for 3.12.0.
+    # Source tarball (not the desktop binary archive), pinned per version.
     set(_mj_src_url
         "https://github.com/google-deepmind/mujoco/archive/refs/tags/${MUJOCO_VERSION}.tar.gz")
-    if(MUJOCO_VERSION STREQUAL "3.12.0")
+    if(MUJOCO_VERSION STREQUAL "4.0.1")
+        set(_mj_src_hash "SHA256=a1ccbe11674d09c4201067fca4d9954b1e4b0904cccdca991e21428e73d7db43")
+    elseif(MUJOCO_VERSION STREQUAL "3.12.0")
         set(_mj_src_hash "SHA256=9faa979982c3e924e8aaff3b16983bba3a1ab19c81f4f73178ae9c2ea25e467d")
     endif()
     if(NOT DEFINED _mj_src_hash AND NOT GMJ_ALLOW_UNVERIFIED)
@@ -122,7 +124,15 @@ else()
     endif()
 
     # Pinned SHA-256 checksums per (version, asset) for supply-chain integrity.
-    if(MUJOCO_VERSION STREQUAL "3.12.0")
+    if(MUJOCO_VERSION STREQUAL "4.0.1")
+        if(_mj_asset MATCHES "linux-x86_64")
+            set(_mj_hash "SHA256=8df1308b2900a4ed6c18717ebbc9d66d53ab3fe7a4da860a7d5b21f94607299d")
+        elseif(_mj_asset MATCHES "linux-aarch64")
+            set(_mj_hash "SHA256=e16dc0ed24d31279bce674bd03b9f8ef75f209d1189befe67b7c3b366978a6b3")
+        elseif(_mj_asset MATCHES "windows-x86_64")
+            set(_mj_hash "SHA256=abe3104a2ae0ca18a4b50fa1e79aaf57699496c7ee78ec7214104a0d1593fc75")
+        endif()
+    elseif(MUJOCO_VERSION STREQUAL "3.12.0")
         if(_mj_asset MATCHES "linux-x86_64")
             set(_mj_hash "SHA256=a9367911e6d5eaeade17c2197304687421c1fc932cdf7bcd4cb8cfaf0374dcb2")
         elseif(_mj_asset MATCHES "linux-aarch64")
