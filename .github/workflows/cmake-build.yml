@@ -116,6 +116,12 @@ jobs:
             | tee state.log
           grep -q "STATE MOCAP RAY TEST: PASS" state.log
 
+      - name: Robustness test (fatal errors / real-time stepping / asset scan)
+        run: |
+          ./Godot_v${GODOT_VERSION}_linux.x86_64 --headless --path demo res://RobustnessTest.tscn 2>&1 \
+            | tee robust.log
+          grep -q "ROBUSTNESS TEST: PASS" robust.log
+
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm
     steps:

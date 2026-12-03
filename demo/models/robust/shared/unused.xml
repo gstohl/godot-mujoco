@@ -1,0 +1,6 @@
+<mujocoinclude>
+  <!-- Only referenced from a comment in scene/main.xml; must never be loaded. -->
+  <body name="unused" pos="0 0 2">
+    <geom type="sphere" size="0.1"/>
+  </body>
+</mujocoinclude>
