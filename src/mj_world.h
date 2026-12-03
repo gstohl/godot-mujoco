@@ -114,6 +114,17 @@ public:
 	PackedFloat64Array get_ctrl_array() const;
 	bool set_ctrl_array(const PackedFloat64Array &values);
 
+	// External forces: per-body Cartesian force/torque in the MuJoCo world
+	// frame (data->xfrc_applied, applied at the body's center of mass). MuJoCo
+	// consumes it on every step until changed or reset(); zero_xfrc_applied()
+	// clears it. Setters return false (and push an error) on a bad index or a
+	// size mismatch.
+	bool set_xfrc_applied(int body_index, const Vector3 &force, const Vector3 &torque = Vector3());
+	Dictionary get_xfrc_applied(int body_index) const; // { "force": Vector3, "torque": Vector3 }
+	PackedFloat64Array get_xfrc_applied_array() const; // 6 per body: force xyz, torque xyz
+	bool set_xfrc_applied_array(const PackedFloat64Array &values);
+	void zero_xfrc_applied();
+
 	// Sensor readout.
 	PackedFloat64Array get_sensordata() const;
 	PackedFloat64Array get_sensor(int sensor_index) const;

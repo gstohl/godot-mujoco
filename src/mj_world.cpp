@@ -118,24 +118,22 @@ static bool gmj_vfs_add(mjVFS *vfs, const String &key, const PackedByteArray &by
 // relative to the model's base directory. Skips editor/VCS/addon dirs and
 // binaries MuJoCo cannot consume.
 static void gmj_add_dir_to_vfs(mjVFS *vfs, const String &dir, const String &rel_prefix, int &added) {
-	Ref<DirAccess> da = DirAccess::open(dir);
-	if (da.is_null()) {
-		return;
-	}
-	da->list_dir_begin();
-	String fn = da->get_next();
-	while (!fn.is_empty()) {
-		if (da->current_is_dir()) {
-			if (!gmj_should_skip_dir(fn)) {
-				gmj_add_dir_to_vfs(vfs, dir.path_join(fn), rel_prefix + fn + String("/"), added);
-			}
-		} else if (!gmj_should_skip_file(fn)) {
-			const PackedByteArray b = FileAccess::get_file_as_bytes(dir.path_join(fn));
-			gmj_vfs_add(vfs, rel_prefix + fn, b, added);
+	// Static queries avoid wrapping a platform-specific DirAccess instance.
+	const PackedStringArray directories = DirAccess::get_directories_at(dir);
+	for (int64_t i = 0; i < directories.size(); ++i) {
+		const String name = directories[i];
+		if (!gmj_should_skip_dir(name)) {
+			gmj_add_dir_to_vfs(vfs, dir.path_join(name), rel_prefix + name + String("/"), added);
 		}
-		fn = da->get_next();
 	}
-	da->list_dir_end();
+	const PackedStringArray files = DirAccess::get_files_at(dir);
+	for (int64_t i = 0; i < files.size(); ++i) {
+		const String name = files[i];
+		if (!gmj_should_skip_file(name)) {
+			const PackedByteArray b = FileAccess::get_file_as_bytes(dir.path_join(name));
+			gmj_vfs_add(vfs, rel_prefix + name, b, added);
+		}
+	}
 }
 
 static String gmj_xml_from_bytes(const PackedByteArray &bytes) {
@@ -583,6 +581,69 @@ bool MjWorld::set_ctrl_array(const PackedFloat64Array &values) {
 	return true;
 }
 
+bool MjWorld::set_xfrc_applied(int body_index, const Vector3 &force, const Vector3 &torque) {
+	if (!is_ready()) {
+		last_error = "world is not ready";
+		UtilityFunctions::push_error("MjWorld.set_xfrc_applied: " + last_error);
+		return false;
+	}
+	if (body_index < 0 || body_index >= model->nbody) {
+		last_error = "body index out of range: " + String::num_int64(body_index);
+		UtilityFunctions::push_error("MjWorld.set_xfrc_applied: " + last_error);
+		return false;
+	}
+	mjtNum *xfrc = data->xfrc_applied + (6 * body_index);
+	xfrc[0] = (mjtNum)force.x;
+	xfrc[1] = (mjtNum)force.y;
+	xfrc[2] = (mjtNum)force.z;
+	xfrc[3] = (mjtNum)torque.x;
+	xfrc[4] = (mjtNum)torque.y;
+	xfrc[5] = (mjtNum)torque.z;
+	return true;
+}
+
+Dictionary MjWorld::get_xfrc_applied(int body_index) const {
+	Dictionary out;
+	if (!is_ready() || body_index < 0 || body_index >= model->nbody) {
+		return out;
+	}
+	const mjtNum *xfrc = data->xfrc_applied + (6 * body_index);
+	out["force"] = Vector3((float)xfrc[0], (float)xfrc[1], (float)xfrc[2]);
+	out["torque"] = Vector3((float)xfrc[3], (float)xfrc[4], (float)xfrc[5]);
+	return out;
+}
+
+PackedFloat64Array MjWorld::get_xfrc_applied_array() const {
+	if (!is_ready()) {
+		return PackedFloat64Array();
+	}
+	return copy_mjt_array(data->xfrc_applied, 6 * model->nbody);
+}
+
+bool MjWorld::set_xfrc_applied_array(const PackedFloat64Array &values) {
+	if (!is_ready()) {
+		last_error = "world is not ready";
+		UtilityFunctions::push_error("MjWorld.set_xfrc_applied_array: " + last_error);
+		return false;
+	}
+	const int expected = 6 * model->nbody;
+	if ((int)values.size() != expected) {
+		last_error = "set_xfrc_applied_array expects " + String::num_int64(expected) +
+		             " values (6 per body: force xyz, torque xyz), got " + String::num_int64(values.size());
+		UtilityFunctions::push_error("MjWorld.set_xfrc_applied_array: " + last_error);
+		return false;
+	}
+	write_mjt_array(data->xfrc_applied, values, expected);
+	return true;
+}
+
+void MjWorld::zero_xfrc_applied() {
+	if (!is_ready()) {
+		return;
+	}
+	memset(data->xfrc_applied, 0, sizeof(mjtNum) * 6 * (size_t)model->nbody);
+}
+
 PackedFloat64Array MjWorld::get_sensordata() const {
 	if (!is_ready()) {
 		return PackedFloat64Array();
@@ -855,6 +916,13 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_qvel", "values"), &MjWorld::set_qvel);
 	ClassDB::bind_method(D_METHOD("get_ctrl_array"), &MjWorld::get_ctrl_array);
 	ClassDB::bind_method(D_METHOD("set_ctrl_array", "values"), &MjWorld::set_ctrl_array);
+
+	ClassDB::bind_method(D_METHOD("set_xfrc_applied", "body_index", "force", "torque"), &MjWorld::set_xfrc_applied,
+	                     DEFVAL(Vector3()));
+	ClassDB::bind_method(D_METHOD("get_xfrc_applied", "body_index"), &MjWorld::get_xfrc_applied);
+	ClassDB::bind_method(D_METHOD("get_xfrc_applied_array"), &MjWorld::get_xfrc_applied_array);
+	ClassDB::bind_method(D_METHOD("set_xfrc_applied_array", "values"), &MjWorld::set_xfrc_applied_array);
+	ClassDB::bind_method(D_METHOD("zero_xfrc_applied"), &MjWorld::zero_xfrc_applied);
 
 	ClassDB::bind_method(D_METHOD("get_sensordata"), &MjWorld::get_sensordata);
 	ClassDB::bind_method(D_METHOD("get_sensor", "sensor_index"), &MjWorld::get_sensor);

@@ -116,6 +116,15 @@ godot --path demo res://ChaosPendulum.tscn              # visual
 godot --headless --path demo res://ChaosPendulumTest.tscn  # numerical chaos test
 ```
 
+External forces (`xfrc_applied`) — a visual demo where keyboard input becomes a
+world-frame force injected into the solver every tick, plus a headless test of
+lift/fall/lateral/batch/error behavior:
+
+```bash
+godot --path demo res://ExternalForces.tscn                # arrow keys + SPACE
+godot --headless --path demo res://ExternalForcesTest.tscn # numerical check
+```
+
 ## Using `MjWorld` from GDScript
 
 ```gdscript
@@ -148,6 +157,11 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
   `*_name(id)` accessors
 - State: `get_ctrl(i)/set_ctrl(i,v)`, `get_qpos()/set_qpos()`,
   `get_qvel()/set_qvel()`, `get_ctrl_array()/set_ctrl_array()`
+- External forces: `set_xfrc_applied(i, force, torque)` (world-frame Cartesian
+  force + torque at the body's center of mass, applied on every step until
+  changed or `reset()`), `get_xfrc_applied(i)`,
+  `get_xfrc_applied_array()/set_xfrc_applied_array()` (6 values per body),
+  `zero_xfrc_applied()`
 - Sensors: `get_sensordata()`, `get_sensor(sensor_index)`
 - Kinematics: `body_world_position(i)` → `Vector3`,
   `body_world_quaternion(i)` → `Quaternion`, `body_world_transform(i)` →
@@ -237,7 +251,8 @@ cmake/godot_mujoco.gdextension.in  # manifest template (SONAME from MUJOCO_VERSI
 src/                               # C++ GDExtension (MjWorld, registration)
 demo/                              # standard Godot project (GDScript)
   addons/godot_mujoco/*.gdextension
-  Main.tscn / HeadlessTest.tscn / ChaosPendulum.tscn / VisualDebug.tscn
+  Main.tscn / HeadlessTest.tscn / ChaosPendulum.tscn / VisualDebug.tscn /
+  ExternalForces.tscn
   models/                          # pendulum, double pendulum, contacts, multi-file MJCF
 scripts/                           # cloud setup, mobile builds, version pins
 ```
@@ -255,6 +270,8 @@ debug — but it does **not** wrap all of MuJoCo's very large C API. The native
 - Signals (`model_loaded`, `load_failed`) and live `model_path` reload
 - Dimensions + name↔id lookup (bodies, joints, actuators, sensors)
 - Full state I/O: `qpos`, `qvel`, `ctrl` (scalar + batch)
+- External forces: per-body world-frame force/torque (`xfrc_applied`, scalar +
+  batch + clear) — the hook for coupling Godot-side logic into the solver
 - Kinematics: body position, orientation, full `Transform3D`
 - Sensors: all sensor data + per-sensor slices
 - Clock: time / timestep
@@ -265,8 +282,7 @@ debug — but it does **not** wrap all of MuJoCo's very large C API. The native
 **Not yet wrapped** (native calls exist in `libmujoco`; wrappers can be added on
 demand)
 
-- External forces / applied torques (`xfrc_applied`, `qfrc_applied`), actuator
-  force introspection
+- Joint-space applied forces (`qfrc_applied`), actuator force introspection
 - Jacobians and inverse dynamics (`mj_jac*`, `mj_inverse`)
 - Rich model introspection (geoms, sites, cameras, masses, joint ranges, gears)
 - State save/restore (`mj_getState` / `mj_setState`), keyframes, mocap bodies

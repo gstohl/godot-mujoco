@@ -98,6 +98,12 @@ jobs:
             | tee vdebug.log
           grep -q "VISUAL DEBUG DATA TEST: PASS" vdebug.log
 
+      - name: External forces test (xfrc_applied)
+        run: |
+          ./Godot_v${GODOT_VERSION}_linux.x86_64 --headless --path demo res://ExternalForcesTest.tscn 2>&1 \
+            | tee xfrc.log
+          grep -q "EXTERNAL FORCES TEST: PASS" xfrc.log
+
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm
     steps:
