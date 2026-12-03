@@ -708,7 +708,8 @@ bool MjWorld::set_state(const PackedFloat64Array &state, int sig) {
 	const int n = mj_stateSize(model, sig);
 	if ((int)state.size() != n) {
 		return fail_call("set_state", "set_state expects " + String::num_int64(n) + " values for signature " +
-		                                      String::num_int64(sig) + ", got " + String::num_int64(state.size()));
+		                                      String::num_int64(sig) + ", got " +
+		                                      String::num_int64(state.size()));
 	}
 	if (n > 0) {
 		if constexpr (std::is_same_v<mjtNum, double>) {
@@ -869,8 +870,8 @@ Transform3D MjWorld::get_mocap_transform(int body_index) const {
 	return Transform3D(Basis(get_mocap_quaternion(body_index)), get_mocap_position(body_index));
 }
 
-Dictionary MjWorld::raycast(const Vector3 &origin, const Vector3 &direction, double max_distance,
-                            bool include_static, int exclude_body, const PackedInt32Array &geom_groups) const {
+Dictionary MjWorld::raycast(const Vector3 &origin, const Vector3 &direction, double max_distance, bool include_static,
+                            int exclude_body, const PackedInt32Array &geom_groups) const {
 	Dictionary out;
 	if (!is_ready()) {
 		return out;
@@ -900,7 +901,8 @@ Dictionary MjWorld::raycast(const Vector3 &origin, const Vector3 &direction, dou
 
 	int geomid = -1;
 	mjtNum normal[3] = {0, 0, 0};
-	const mjtNum dist = mj_ray(model, data, pnt, vec, group_filter, include_static ? 1 : 0, bodyexclude, &geomid, normal);
+	const mjtNum dist =
+	        mj_ray(model, data, pnt, vec, group_filter, include_static ? 1 : 0, bodyexclude, &geomid, normal);
 	if (dist < 0 || geomid < 0 || geomid >= model->ngeom) {
 		return out;
 	}
@@ -1205,9 +1207,11 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_xfrc_applied_array", "values"), &MjWorld::set_xfrc_applied_array);
 	ClassDB::bind_method(D_METHOD("zero_xfrc_applied"), &MjWorld::zero_xfrc_applied);
 
-	ClassDB::bind_method(D_METHOD("get_state_size", "sig"), &MjWorld::get_state_size, DEFVAL((int)STATE_INTEGRATION));
+	ClassDB::bind_method(D_METHOD("get_state_size", "sig"), &MjWorld::get_state_size,
+	                     DEFVAL((int)STATE_INTEGRATION));
 	ClassDB::bind_method(D_METHOD("get_state", "sig"), &MjWorld::get_state, DEFVAL((int)STATE_INTEGRATION));
-	ClassDB::bind_method(D_METHOD("set_state", "state", "sig"), &MjWorld::set_state, DEFVAL((int)STATE_INTEGRATION));
+	ClassDB::bind_method(D_METHOD("set_state", "state", "sig"), &MjWorld::set_state,
+	                     DEFVAL((int)STATE_INTEGRATION));
 
 	ClassDB::bind_method(D_METHOD("get_nkey"), &MjWorld::get_nkey);
 	ClassDB::bind_method(D_METHOD("keyframe_id", "name"), &MjWorld::keyframe_id);
@@ -1225,8 +1229,8 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_mocap_transform", "body_index", "transform"), &MjWorld::set_mocap_transform);
 	ClassDB::bind_method(D_METHOD("get_mocap_transform", "body_index"), &MjWorld::get_mocap_transform);
 
-	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance", "include_static", "exclude_body",
-	                              "geom_groups"),
+	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance", "include_static",
+	                              "exclude_body", "geom_groups"),
 	                     &MjWorld::raycast, DEFVAL(0.0), DEFVAL(true), DEFVAL(-1), DEFVAL(PackedInt32Array()));
 
 	ClassDB::bind_method(D_METHOD("get_sensordata"), &MjWorld::get_sensordata);
