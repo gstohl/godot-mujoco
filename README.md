@@ -142,6 +142,14 @@ godot --path demo res://ExternalForces.tscn                # arrow keys + SPACE
 godot --headless --path demo res://ExternalForcesTest.tscn # numerical check
 ```
 
+State save/restore, keyframes, mocap bodies and ray casting — a headless test
+that replays a saved state bit-for-bit, drags a welded body with a mocap target
+and checks ray hits, filters and error paths:
+
+```bash
+godot --headless --path demo res://StateMocapRayTest.tscn
+```
+
 ## Using `MjWorld` from GDScript
 
 ```gdscript
@@ -179,6 +187,17 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
   changed or `reset()`), `get_xfrc_applied(i)`,
   `get_xfrc_applied_array()/set_xfrc_applied_array()` (6 values per body),
   `zero_xfrc_applied()`
+- State snapshots: `get_state(sig)` → `PackedFloat64Array`,
+  `set_state(state, sig)`, `get_state_size(sig)`. `sig` is a bitmask of
+  `MjWorld.STATE_*` constants (mirroring `mjtState`) and defaults to
+  `STATE_INTEGRATION`
+- Keyframes: `get_nkey()`, `keyframe_id(name)`, `keyframe_name(id)`,
+  `reset_to_keyframe(i)`, `save_keyframe(i)`
+- Mocap bodies: `get_nmocap()`, `is_mocap_body(body)`,
+  `set_mocap_position(body, pos)`, `set_mocap_quaternion(body, quat)`,
+  `set_mocap_transform(body, xform)` and the matching getters
+- Ray casting: `raycast(origin, direction, max_distance=0, include_static=true,
+  exclude_body=-1, geom_groups=[])` → `Dictionary`
 - Sensors: `get_sensordata()`, `get_sensor(sensor_index)`
 - Kinematics: `body_world_position(i)` → `Vector3`,
   `body_world_quaternion(i)` → `Quaternion`, `body_world_transform(i)` →
@@ -280,6 +299,83 @@ change of coordinates, so an identity pose stays an identity and a body's local
 `site_size` are never converted. `y_up` is off by default, so existing
 projects keep the raw MuJoCo frame.
 
+### Saving and restoring state
+
+`get_state()` copies the simulation state into a flat array and `set_state()`
+puts it back, so you can checkpoint, rewind, or reset an RL episode to an exact
+state. The default signature, `STATE_INTEGRATION`, holds everything the
+integrator depends on (time, `qpos`, `qvel`, activations, warm-start, controls,
+applied forces, mocap poses, ...): restoring it and stepping again reproduces
+the same trajectory exactly.
+
+```gdscript
+var snapshot := world.get_state()
+world.step(500)
+world.set_state(snapshot)          # back to the snapshot; runs forward() for you
+
+# Only some components: OR the STATE_* constants together.
+var sig := MjWorld.STATE_QPOS | MjWorld.STATE_QVEL
+var pose := world.get_state(sig)
+world.set_state(pose, sig)
+```
+
+The array must have exactly `get_state_size(sig)` values, and it is only
+meaningful for the model it was taken from. Presets: `STATE_PHYSICS`,
+`STATE_FULLPHYSICS`, `STATE_USER`, `STATE_INTEGRATION`.
+
+**Keyframes** are named states stored in the model (`<keyframe><key name="home"
+qpos="..."/></keyframe>`):
+
+```gdscript
+world.reset_to_keyframe(world.keyframe_id("home"))  # reset + load + forward()
+world.save_keyframe(0)   # overwrite slot 0 with the current state
+```
+
+`save_keyframe` can only overwrite slots the model already declares, and the
+change lives in memory until the model is reloaded.
+
+### Mocap bodies
+
+A mocap body (`<body mocap="true">`) is a target you move from Godot; the solver
+never moves it. Weld it to a dynamic body (`<equality><weld body1="target"
+body2="hand"/></equality>`) to drag that body around with real constraint forces
+— the usual way to do mouse dragging, VR hands or IK targets.
+
+```gdscript
+var target := world.body_id("target")
+world.set_mocap_position(target, Vector3(0.4, 0.0, 0.8))
+world.set_mocap_quaternion(target, Quaternion(Vector3(0, 0, 1), PI / 2))
+# or both at once:
+world.set_mocap_transform(target, Transform3D(Basis(), Vector3(0.4, 0.0, 0.8)))
+```
+
+These calls take the **body index** and raw MuJoCo world-frame (Z-up) values,
+like the kinematics queries. The new pose takes effect on the next `step()` or
+`forward()`. Quaternions are normalized for you; setters return `false` for a
+body that is not a mocap body.
+
+### Ray casting
+
+`raycast()` intersects a ray with the model's geoms (`mj_ray`) and returns the
+nearest hit, or an empty `Dictionary` on a miss:
+
+```gdscript
+var hit := world.raycast(Vector3(0, 0, 3), Vector3(0, 0, -1))
+if not hit.is_empty():
+    print(hit["distance"], hit["position"], hit["normal"])
+    print(hit["geom_name"], hit["geom_id"], world.body_name(hit["body_id"]))
+```
+
+Optional arguments, in order: `max_distance` (`0` = unlimited),
+`include_static` (`false` skips geoms fixed to the world, such as the floor),
+`exclude_body` (a body index to ignore, e.g. the body the ray starts from) and
+`geom_groups` (a `PackedInt32Array` of geom groups 0–5 to test; empty = all).
+The ray uses the geom poses from the last `step()` / `forward()`, in the raw
+MuJoCo world frame. `direction` does not need to be normalized.
+
+Entries of `get_contacts()` also carry `geom1`, `geom2`, `body1` and `body2`
+ids, so a contact can be tied back to the objects that touch.
+
 ### Debugging
 
 `get_debug_info()` returns a snapshot you can log each frame:
@@ -345,8 +441,8 @@ src/                               # C++ GDExtension (MjWorld, MjVisual, registr
 demo/                              # standard Godot project (GDScript)
   addons/godot_mujoco/*.gdextension
   Main.tscn / HeadlessTest.tscn / ChaosPendulum.tscn / VisualDebug.tscn /
-  ExternalForces.tscn / Visual.tscn
-  models/                          # pendulum, double pendulum, contacts, multi-file MJCF
+  ExternalForces.tscn / Visual.tscn / StateMocapRayTest.tscn
+  models/                          # pendulum, double pendulum, contacts, shapes, mocap/ray, multi-file MJCF
 scripts/                           # cloud setup, mobile builds, version pins
 ```
 
@@ -365,6 +461,10 @@ debug — but it does **not** wrap all of MuJoCo's very large C API. The native
 - Full state I/O: `qpos`, `qvel`, `ctrl` (scalar + batch)
 - External forces: per-body world-frame force/torque (`xfrc_applied`, scalar +
   batch + clear) — the hook for coupling Godot-side logic into the solver
+- State save/restore (`mj_getState` / `mj_setState`, any `mjtState` signature)
+  and keyframes (`mj_resetDataKeyframe`, `mj_setKeyframe`)
+- Mocap bodies: position / orientation / full transform
+- Ray casting (`mj_ray`) with static, body and geom-group filters
 - Kinematics: body position, orientation, full `Transform3D`, bulk
   all-body / all-geom / all-site transforms
 - Model introspection: geoms and sites (type, size, colour, group, body, local
@@ -374,8 +474,8 @@ debug — but it does **not** wrap all of MuJoCo's very large C API. The native
 - Sensors: all sensor data + per-sensor slices
 - Clock: time / timestep
 - Debug: energy, solver warnings, aggregate snapshot
-- Visual debug: contact points / normals / forces, center of mass, joint axes,
-  and the `MjDebugDraw` overlay
+- Visual debug: contact points / normals / forces / geom + body ids, center
+  of mass, joint axes, and the `MjDebugDraw` overlay
 
 **Not yet wrapped** (native calls exist in `libmujoco`; wrappers can be added on
 demand)
@@ -383,8 +483,8 @@ demand)
 - Joint-space applied forces (`qfrc_applied`), actuator force introspection
 - Jacobians and inverse dynamics (`mj_jac*`, `mj_inverse`)
 - More model introspection (cameras, lights, masses, joint ranges, gears)
-- State save/restore (`mj_getState` / `mj_setState`), keyframes, mocap bodies
-- Ray casting / collision queries (`mj_ray`), option/flag configuration
+- Batched rays (`mj_multiRay`), geom distance queries (`mj_geomDistance`),
+  option/flag configuration
 - Model editing (`mjSpec`), plugins, deformables/flex
 - On-screen MuJoCo rendering (`mjr_*`) — intentionally omitted; Godot renders
 
