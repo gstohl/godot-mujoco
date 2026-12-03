@@ -230,7 +230,7 @@ public:
 	// Mocap bodies (<body mocap="true">): kinematic targets whose pose is set
 	// from outside the solver, typically welded to a dynamic body to drag it.
 	// All calls take the *body* index (as returned by body_id()) and use the
-	// raw MuJoCo world frame. A new pose takes effect on the next step() or
+	// MuJoCo world frame, or Godot's when `y_up` is on. A new pose takes effect on the next step() or
 	// forward(). Setters fail on a body that is not a mocap body; getters
 	// return a zero vector / identity for one.
 	int get_nmocap() const; // -1 when not ready
@@ -242,8 +242,9 @@ public:
 	bool set_mocap_transform(int body_index, const Transform3D &transform);
 	Transform3D get_mocap_transform(int body_index) const;
 
-	// Ray casting (mj_ray) against the model's geoms, in the raw MuJoCo world
-	// frame and against the poses of the last step()/forward(). `direction`
+	// Ray casting (mj_ray) against the model's geoms, in the MuJoCo world
+	// frame (Godot's when `y_up` is on: origin, direction, hit position and
+	// normal) and against the poses of the last step()/forward(). `direction`
 	// need not be normalized. Returns {} on a miss, otherwise
 	// { distance, position, normal, geom_id, geom_name, body_id }.
 	//   max_distance   <= 0 means unlimited.

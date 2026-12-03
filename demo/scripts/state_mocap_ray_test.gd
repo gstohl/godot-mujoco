@@ -33,6 +33,7 @@ func _ready() -> void:
 	_test_raycast(w, ball, target)
 	_test_contact_ids(w, ball)
 	_test_errors(w, ball)
+	_test_y_up(w, target)
 
 	if ok:
 		print("STATE MOCAP RAY TEST: PASS")
@@ -211,3 +212,39 @@ func _test_errors(w: MjWorld, ball: int) -> void:
 	err_ok = err_ok and not empty.set_state(short) and not empty.reset_to_keyframe(0)
 	empty.free()
 	check("error paths", err_ok)
+
+# With MjWorld.y_up on, mocap poses and rays use Godot's Y-up frame:
+# (x, y, z) -> (x, z, -y), with orientations conjugated the same way.
+func _m2g(v: Vector3) -> Vector3:
+	return Vector3(v.x, v.z, -v.y)
+
+func _test_y_up(w: MjWorld, target: int) -> void:
+	w.y_up = false
+	w.reset()
+	w.set_mocap_transform(target, Transform3D(Basis(Vector3(1, 0, 0), 0.7), Vector3(0.4, 0.2, 0.8)))
+	w.forward()
+	var raw_t := w.get_mocap_transform(target)
+	var raw_hit := w.raycast(Vector3(0.05, 0.02, 3), Vector3(0, 0, -1))
+
+	w.y_up = true
+	var t := w.get_mocap_transform(target)
+	check("y_up mocap getters", t.origin.is_equal_approx(_m2g(raw_t.origin)) \
+		and t.basis.y.is_equal_approx(_m2g(raw_t.basis.z)) \
+		and t.is_equal_approx(w.body_world_transform(target)) \
+		and Basis(w.get_mocap_quaternion(target)).is_equal_approx(t.basis))
+
+	var hit := w.raycast(Vector3(0.05, 3, -0.02), Vector3(0, -1, 0))
+	check("y_up raycast", not raw_hit.is_empty() and not hit.is_empty() \
+		and hit["geom_id"] == raw_hit["geom_id"] \
+		and is_equal_approx(hit["distance"], raw_hit["distance"]) \
+		and (hit["position"] as Vector3).is_equal_approx(_m2g(raw_hit["position"])) \
+		and (hit["normal"] as Vector3).is_equal_approx(_m2g(raw_hit["normal"])), str(hit))
+
+	var want := Transform3D(Basis(Vector3(0, 1, 0), 0.5), Vector3(0.3, 0.9, -0.1))
+	check("y_up set_mocap_transform", w.set_mocap_transform(target, want))
+	w.forward()
+	check("y_up mocap round-trip", w.get_mocap_transform(target).is_equal_approx(want) \
+		and w.body_world_transform(target).is_equal_approx(want))
+	w.y_up = false
+	check("y_up mocap stored Z-up", w.get_mocap_position(target).is_equal_approx(Vector3(0.3, 0.1, 0.9)) \
+		and w.get_mocap_transform(target).basis.is_equal_approx(Basis(Vector3(0, 0, 1), 0.5)))
