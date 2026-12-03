@@ -9,8 +9,8 @@ It targets the **standard Godot build** (no .NET/Mono requirement) and exposes a
 native `MjWorld` node usable from **GDScript** (and from C# via the engine's
 `ClassDB` — see [Using from C#](#using-from-c)).
 
-> Scope: **desktop first**, with **mobile compile proof**. Linux x86_64 / arm64
-> and Windows are built in CI from official MuJoCo prebuilts. Android arm64 and
+> Scope: **desktop first**, with **mobile compile proof**. Linux x86_64 / arm64,
+> Windows and macOS (universal) are built in CI from official MuJoCo prebuilts. Android arm64 and
 > iOS arm64 are cross-compiled from MuJoCo **source** in CI (no official mobile
 > prebuilts exist). Device/emulator runtime is a follow-up — see
 > [Mobile](#mobile-ios--android).
@@ -46,6 +46,27 @@ whole model, with no script. See [`Visual.tscn`](demo/Visual.tscn).*
 - Built-in **visual debug** overlay (`MjDebugDraw`): contact points, force
   arrows, body frames, joint axes and center of mass.
 
+## Install (prebuilt)
+
+You don't need a compiler to use the addon. Each
+[release](https://github.com/gstohl/godot-mujoco/releases) has a `godot-mujoco-<version>.zip` with the extension
+and the MuJoCo runtime prebuilt for every supported platform:
+
+1. Download the zip from the latest release.
+2. Extract it into your Godot project folder so that
+   `addons/godot_mujoco/godot_mujoco.gdextension` exists.
+3. Restart the editor. `MjWorld` and `MjDebugDraw` are now available.
+
+The zip contains editor/debug and export/release builds for Linux x86_64 and
+arm64, Windows x86_64, macOS (universal), Android arm64 and iOS arm64. The
+mobile binaries are compile-proven only, see [Mobile](#mobile-ios--android).
+
+On macOS the binaries are ad-hoc signed, not notarized. If you downloaded the
+zip with a browser and macOS blocks the libraries, clear the quarantine flag:
+`xattr -dr com.apple.quarantine addons/godot_mujoco`.
+
+To build from source instead, read on.
+
 ## Requirements
 
 - CMake ≥ 3.24 and a C++17 compiler (`g++` / `clang++` / MSVC).
@@ -65,11 +86,13 @@ This will:
 
 1. Download the pinned prebuilt **MuJoCo** release (default `4.0.1`) and verify
    its SHA-256. All shipped archives (Linux x86_64/aarch64, Windows x86_64) are
-   pinned; fetching an unpinned archive fails unless `-DGMJ_ALLOW_UNVERIFIED=ON`.
+   pinned, and so is the macOS universal2 `.dmg`; fetching an unpinned archive
+   fails unless `-DGMJ_ALLOW_UNVERIFIED=ON`.
 2. Fetch and build **godot-cpp** (`godot-4.5-stable`, forward-compatible with
    Godot 4.6/4.7).
-3. Build the extension and **stage everything** into
-   `demo/addons/godot_mujoco/bin/`:
+3. Build the extension and **stage everything** into a per-platform folder,
+   `demo/addons/godot_mujoco/bin/<platform>/` (`linux-x86_64`, `linux-arm64`,
+   `windows-x86_64`, `macos-universal`, `android-arm64`, `ios-arm64`):
    - `libgodot_mujoco.<platform>.<target>.<arch>.so|.dylib|.dll`
    - the MuJoCo runtime (`libmujoco.so.4.0.1`, etc.)
 
@@ -89,9 +112,11 @@ cmake --build build-release -j
 - `-DMUJOCO_VERSION=4.0.1` — MuJoCo release to fetch.
 - `-DGODOT_CPP_TAG=godot-4.5-stable` — godot-cpp tag to build against.
 - `-DGODOTCPP_TARGET=template_debug|template_release` — build variant.
-- `-DGMJ_ADDON_BIN=/path/to/bin` — where to stage the built binaries.
-- `-DGMJ_MUJOCO_ROOT=/path/to/mujoco` — use a pre-extracted MuJoCo instead of
-  fetching (required on macOS; also an offline / custom-version escape hatch).
+- `-DGMJ_ADDON_BIN=/path/to/bin` — where to stage the built binaries (a
+  `<platform>/` subfolder is created inside it).
+- `-DGMJ_MUJOCO_ROOT=/path/to/mujoco` — use a pre-extracted MuJoCo (a folder
+  with `include/` and `lib/`) instead of fetching; an offline / custom-version
+  escape hatch.
 - `-DGMJ_ALLOW_UNVERIFIED=ON` — permit fetching an archive with no pinned hash.
 - `-DGMJ_BUILD_MUJOCO_FROM_SOURCE=ON` — compile MuJoCo from the pinned source
   tarball (automatic on Android/iOS; useful to test that path on desktop).
@@ -453,7 +478,8 @@ demo/                              # standard Godot project (GDScript)
   Main.tscn / HeadlessTest.tscn / ChaosPendulum.tscn / VisualDebug.tscn /
   ExternalForces.tscn / Visual.tscn / StateMocapRayTest.tscn
   models/                          # pendulum, double pendulum, contacts, shapes, mocap/ray, multi-file MJCF
-scripts/                           # cloud setup, mobile builds, version pins
+scripts/                           # cloud setup, mobile builds, packaging, version pins
+.github/workflows/                 # CI, release packaging, upstream version check
 ```
 
 ## MuJoCo feature coverage
@@ -541,10 +567,12 @@ for an `<include>` + mesh example.
 - **Linux x86_64** — built and tested in CI (debug + release, headless smoke).
 - **Linux aarch64 / Windows x86_64** — official archives are checksum-pinned;
   CI builds both (arm64 also runs the headless smoke).
-- **macOS** — the official release is a `.dmg` CMake can't extract; download and
-  mount it, then build with `-DGMJ_MUJOCO_ROOT=/path/to/mujoco-4.0.1`. The
-  `.gdextension` expects `libgodot_mujoco.macos.template_*.arm64|x86_64.dylib`
-  plus `libmujoco.dylib` / `libmujoco.<ver>.dylib`.
+- **macOS (universal: arm64 + x86_64)** — built and smoke-tested in CI. The
+  official release is a `.dmg`, so CMake downloads it (checksum-pinned) and
+  `scripts/extract_mujoco_macos.sh` mounts it with `hdiutil` and unpacks
+  `mujoco.framework`; a plain `cmake -S . -B build` just works. The build is
+  universal by default (pass `-DCMAKE_OSX_ARCHITECTURES` to change that, but
+  the `.gdextension` expects the `universal` file names). Requires macOS 11+.
 - **Android arm64 / iOS arm64** — from-source cross-compile, proven in CI as
   binaries (see [Mobile](#mobile-ios--android)).
 
@@ -578,9 +606,9 @@ bash scripts/verify_android_binaries.sh
 Runtime on a device or emulator (MuJoCo core only — no Godot):
 
 ```bash
-adb push demo/addons/godot_mujoco/bin/gmj_core_smoke /data/local/tmp/
-adb push demo/addons/godot_mujoco/bin/libmujoco.so /data/local/tmp/
-adb push demo/addons/godot_mujoco/bin/libc++_shared.so /data/local/tmp/
+adb push demo/addons/godot_mujoco/bin/android-arm64/gmj_core_smoke /data/local/tmp/
+adb push demo/addons/godot_mujoco/bin/android-arm64/libmujoco.so /data/local/tmp/
+adb push demo/addons/godot_mujoco/bin/android-arm64/libc++_shared.so /data/local/tmp/
 adb shell "cd /data/local/tmp && LD_LIBRARY_PATH=. ./gmj_core_smoke"
 # expect: CORE SMOKE: PASS
 ```
@@ -602,6 +630,32 @@ Requires the iPhoneOS SDK (`xcrun --sdk iphoneos --show-sdk-path`) and
 **iOS 14+** (MuJoCo's thread pool uses `std::condition_variable` APIs that
 Apple gated at 14.0). The extension is a `.dylib` plus `libmujoco.dylib`;
 codesign / XCFramework packaging for an App Store export is still a follow-up.
+
+## Releasing
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds every
+platform (debug + release variants), runs `scripts/package_addon.sh` to assemble
+`godot-mujoco-<version>.zip` with `addons/godot_mujoco/` at its root, smoke-tests
+that zip in a fresh project, and attaches it (plus a `.sha256`) to a GitHub
+release.
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0     # publishes the release
+```
+
+A tag containing a `-` (for example `v0.2.0-rc1`) is published as a
+pre-release. Running the workflow by hand from the Actions tab builds the same
+zip as a workflow artifact without publishing anything.
+
+The zip layout is what the [Godot Asset Library](https://godotengine.org/asset-library/asset)
+expects: submit the asset with the release zip's URL as a custom download, since
+the repository itself does not contain the binaries.
+
+To build a zip locally from whatever you have compiled:
+
+```bash
+GMJ_PACKAGE_PLATFORMS="linux-x86_64" bash scripts/package_addon.sh dev   # -> dist/
+```
 
 ## Upgrading models to MuJoCo 4.0
 
@@ -649,8 +703,6 @@ The three pinned versions (MuJoCo, Godot, godot-cpp) are the main thing to track
 
 Focused on being a solid MuJoCo integration for Godot:
 
-- macOS `.dmg` extraction wired into the build (today: `-DGMJ_MUJOCO_ROOT`;
-  the `.gdextension` already names `.dylib` outputs).
 - `MjVisual`: deformables (flex / skin), cube textures, and an in-editor
   preview of the model.
 - Android/iOS **device runtime** (Godot export + `adb`/`xcrun` smoke on an

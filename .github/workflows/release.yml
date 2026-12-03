@@ -1,0 +1,189 @@
+name: Release
+
+# Builds the GDExtension for every platform (editor/debug + export/release
+# variants), assembles one installable addon zip (addons/godot_mujoco/ with all
+# binaries, ready for the Godot Asset Library), smoke-tests the zip, and
+# attaches it to a GitHub release.
+#
+# - Push a tag `vX.Y.Z` to publish a release (a tag with a `-`, e.g.
+#   `v1.0.0-rc1`, is published as a pre-release).
+# - "Run workflow" (or a PR touching the packaging) builds the same zip as a
+#   workflow artifact without publishing anything.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package_addon.sh
+      - cmake/godot_mujoco.gdextension.in
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds use the oldest hosted image so the binaries run on
+          # older glibc versions too.
+          - { platform: linux-x86_64, os: ubuntu-22.04, kind: desktop }
+          - { platform: linux-arm64, os: ubuntu-22.04-arm, kind: desktop }
+          - { platform: windows-x86_64, os: windows-latest, kind: desktop }
+          - { platform: macos-universal, os: macos-latest, kind: desktop }
+          - { platform: android-arm64, os: ubuntu-latest, kind: android }
+          - { platform: ios-arm64, os: macos-latest, kind: ios }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Build debug + release (desktop, official MuJoCo runtime)
+        if: matrix.kind == 'desktop'
+        run: |
+          JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+          EXTRA=()
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            # Matches the minimum OS of the official MuJoCo universal2 runtime.
+            EXTRA+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0)
+          fi
+          for target in template_debug template_release; do
+            cmake -S . -B "build-$target" \
+              -DGODOTCPP_TARGET="$target" \
+              -DCMAKE_BUILD_TYPE=Release \
+              "${EXTRA[@]}"
+            cmake --build "build-$target" --config Release --parallel "$JOBS"
+          done
+
+      - name: Cache Android NDK
+        if: matrix.kind == 'android'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/godot-mujoco
+          key: android-ndk-r27c-linux
+
+      - name: Build debug + release (Android, from-source MuJoCo)
+        if: matrix.kind == 'android'
+        run: |
+          GODOTCPP_TARGET=template_debug bash scripts/build_android.sh
+          GODOTCPP_TARGET=template_release bash scripts/build_android.sh
+          bash scripts/verify_android_binaries.sh
+
+      - name: Build debug + release (iOS, from-source MuJoCo)
+        if: matrix.kind == 'ios'
+        run: |
+          GODOTCPP_TARGET=template_debug bash scripts/build_ios.sh
+          GODOTCPP_TARGET=template_release bash scripts/build_ios.sh
+          bash scripts/verify_ios_binaries.sh
+
+      - name: Verify macOS binaries
+        if: matrix.platform == 'macos-universal'
+        run: bash scripts/verify_macos_binaries.sh
+
+      - name: List staged binaries
+        run: ls -la "demo/addons/godot_mujoco/bin/${{ matrix.platform }}"
+
+      # The artifact root is bin/, so each artifact holds one <platform>/
+      # folder and they merge back into the same layout in the package job.
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.platform }}
+          path: demo/addons/godot_mujoco/bin/
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: Package addon zip
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download all platform binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bin-*
+          path: demo/addons/godot_mujoco/bin
+          merge-multiple: true
+
+      - name: Package addons/godot_mujoco
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          ls -la demo/addons/godot_mujoco/bin/*
+          bash scripts/package_addon.sh "$VERSION"
+
+      # Install the zip the way a user would (extract into a project) and run
+      # the headless smoke test against it.
+      - name: Smoke-test the packaged addon
+        run: |
+          source scripts/pinned_versions.sh
+          mkdir smoke
+          cp -R demo/. smoke/
+          rm -rf smoke/addons smoke/.godot
+          unzip -q dist/godot-mujoco-*.zip -d smoke
+          curl -fsSL -o godot.zip \
+            "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q -o godot.zip
+          GODOT="./Godot_v${GODOT_VERSION}_linux.x86_64"
+          "$GODOT" --headless --path smoke --import || true
+          "$GODOT" --headless --path smoke res://HeadlessTest.tscn 2>&1 | tee smoke.log
+          grep -q "SMOKE TEST: PASS" smoke.log
+
+      - name: Upload addon zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: godot-mujoco-addon
+          path: |
+            dist/godot-mujoco-*.zip
+            dist/godot-mujoco-*.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download addon zip
+        uses: actions/download-artifact@v8
+        with:
+          name: godot-mujoco-addon
+          path: dist
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -la dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # The release was created by hand (which also created the tag).
+            gh release upload "$TAG" dist/* --clobber
+          else
+            FLAGS=()
+            if [[ "$TAG" == *-* ]]; then FLAGS+=(--prerelease); fi
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes \
+              --verify-tag "${FLAGS[@]}"
+          fi
