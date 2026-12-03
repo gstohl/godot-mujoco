@@ -25,6 +25,11 @@ the joint state drives Godot nodes. See [`ChaosPendulum.tscn`](demo/ChaosPendulu
 *Built-in visual debug (`MjDebugDraw`): contact points, contact-force arrows, body
 frames, joint axes and center of mass. See [`VisualDebug.tscn`](demo/VisualDebug.tscn).*
 
+![Every MuJoCo geom type drawn automatically by MjVisual](docs/visual.gif)
+
+*Automatic visuals (`MjVisual`): an `MjWorld` plus an `MjVisual` child draws the
+whole model, with no script. See [`Visual.tscn`](demo/Visual.tscn).*
+
 ## Highlights
 
 - One native node, `MjWorld`, owns a full MuJoCo `mjModel` + `mjData`.
@@ -35,6 +40,9 @@ frames, joint axes and center of mass. See [`VisualDebug.tscn`](demo/VisualDebug
   simulate with zero code via the `auto_step` property.
 - Batch state I/O, full body pose (position + orientation), sensors, and clock
   access for low-overhead per-tick integration.
+- **Automatic visuals**: an `MjVisual` node generates Godot meshes for every
+  geom (primitives, meshes, height fields, colours, textures) and moves them
+  with the simulation, already converted from MuJoCo's Z-up to Godot's Y-up.
 - Built-in **visual debug** overlay (`MjDebugDraw`): contact points, force
   arrows, body frames, joint axes and center of mass.
 
@@ -116,6 +124,15 @@ godot --path demo res://ChaosPendulum.tscn              # visual
 godot --headless --path demo res://ChaosPendulumTest.tscn  # numerical chaos test
 ```
 
+Automatic visuals (`MjVisual`) — a scene with no script at all that draws one of
+every geom type, plus a headless test of geom/site introspection, the Y-up
+option and the generated nodes:
+
+```bash
+godot --path demo res://Visual.tscn                  # visual
+godot --headless --path demo res://VisualTest.tscn   # numerical check
+```
+
 External forces (`xfrc_applied`) — a visual demo where keyboard input becomes a
 world-frame force injected into the solver every tick, plus a headless test of
 lift/fall/lateral/batch/error behavior:
@@ -151,10 +168,10 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
   `is_ready()`, `reset()`, `step(n=1)`, `forward()`
 - Signals: `model_loaded`, `load_failed(error)`
 - Dimensions: `get_nq()`, `get_nv()`, `get_nu()`, `get_nbody()`, `get_njnt()`,
-  `get_nsensor()`
+  `get_nsensor()`, `get_ngeom()`, `get_nsite()`, `get_nmesh()`
 - Clock: `get_time()`, `get_timestep()`, `set_timestep(dt)`
-- Lookup: `body_id/joint_id/actuator_id/sensor_id(name)` and the matching
-  `*_name(id)` accessors
+- Lookup: `body_id/joint_id/actuator_id/sensor_id/geom_id/site_id(name)` and
+  the matching `*_name(id)` accessors (plus `mesh_name(id)`)
 - State: `get_ctrl(i)/set_ctrl(i,v)`, `get_qpos()/set_qpos()`,
   `get_qvel()/set_qvel()`, `get_ctrl_array()/set_ctrl_array()`
 - External forces: `set_xfrc_applied(i, force, torque)` (world-frame Cartesian
@@ -165,7 +182,19 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
 - Sensors: `get_sensordata()`, `get_sensor(sensor_index)`
 - Kinematics: `body_world_position(i)` → `Vector3`,
   `body_world_quaternion(i)` → `Quaternion`, `body_world_transform(i)` →
-  `Transform3D`
+  `Transform3D`; bulk `get_body_world_transforms()`,
+  `get_geom_world_transforms()`, `get_site_world_transforms()` (one
+  `Transform3D` per element, in a single call)
+- Geoms: `geom_body(i)`, `geom_type(i)` (`MjWorld.GEOM_PLANE` … `GEOM_SDF`),
+  `geom_size(i)` (MuJoCo's raw size triple), `geom_rgba(i)` (the colour MuJoCo
+  would render, material included), `geom_group(i)`, `geom_mesh(i)`,
+  `geom_local_transform(i)` (relative to its body), `geom_world_transform(i)`,
+  `get_geom_info(i)` (all of it as a `Dictionary`)
+- Sites: `site_body(i)`, `site_type(i)`, `site_size(i)`, `site_rgba(i)`,
+  `site_group(i)`, `site_local_transform(i)`, `site_world_transform(i)`,
+  `get_site_info(i)`
+- Meshes: `get_mesh_arrays(mesh_id)` → surface arrays for
+  `ArrayMesh.add_surface_from_arrays()`
 - Diagnostics: `get_mujoco_version()`, `get_last_error()`,
   `get_last_vfs_files()` (files copied into MuJoCo's VFS on the last load)
 - Debug: `get_ncon()` (active contacts), `get_kinetic_energy()`,
@@ -175,17 +204,81 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
   `get_joint_axis(i)`, plus the `MjDebugDraw` overlay node
 - Properties: `model_path` (setting it while the node is in-tree reloads),
   `steps_per_tick`, `auto_step` (`_physics_process` is enabled only when this
-  is true)
+  is true), `y_up` (see [Coordinate frames](#coordinate-frames))
+
+`MjWorld` is a `Node3D`: place it anywhere in a scene and its children (an
+`MjVisual`, for instance) move with it. Spatial getters are relative to the
+`MjWorld` node.
 
 > Getters never `push_error`. Call `is_ready()` first: dimension getters return
 > `-1` when not ready; value getters return `0` / empty when not ready or out of
 > range. Setters return `false`, set `last_error`, and `push_error` on failure.
 > `free_model()` clears `last_error`.
 >
-> MuJoCo is Z-up; Godot is Y-up. Kinematics queries return raw MuJoCo world-frame
-> values — remap axes in your scene as needed. `mj_step` evaluates sensors before
+> MuJoCo is Z-up; Godot is Y-up. By default kinematics queries return raw MuJoCo
+> world-frame values; set `y_up = true` to get them in Godot's frame instead
+> (see [Coordinate frames](#coordinate-frames)). `mj_step` evaluates sensors before
 > integrating, so call `forward()` if you need sensor/derived data consistent
 > with the post-step state.
+
+### Automatic visuals (`MjVisual`)
+
+`MjVisual` draws the model for you. Make it a child of an `MjWorld` (or assign
+its `world` property) and it generates one `Node3D` per body and one
+`MeshInstance3D` per geom, then moves the body nodes every frame:
+
+```gdscript
+var world := MjWorld.new()
+world.auto_step = true
+add_child(world)
+world.add_child(MjVisual.new())
+world.load_model("res://models/shapes.xml")   # the visuals appear and move
+```
+
+The same thing works with no code: add an `MjWorld` node with a `model_path`
+and `auto_step`, and an `MjVisual` node under it
+([`Visual.tscn`](demo/Visual.tscn)).
+
+- **Shapes**: plane, sphere, capsule, ellipsoid, cylinder, box, mesh and height
+  field, sized from the model. Infinite planes are drawn `infinite_plane_size`
+  metres to each side.
+- **Looks**: geom `rgba` (translucent when alpha < 1), material colour,
+  specular / shininess / emission, and 2D textures on planes, height fields and
+  meshes with texture coordinates (the usual checker floor works).
+- **Frame**: always Godot Y-up, whatever `MjWorld.y_up` is, in the `MjVisual`'s
+  own space, so moving the node moves the drawn model.
+- **Groups**: `visible_groups` is a bit mask of MuJoCo geom groups. Groups 0–2
+  are on by default, as in MuJoCo's viewer, which hides collision-only geoms
+  that models conventionally put in group 3. `show_sites` adds the sites.
+- **Your own nodes**: `get_body_node(i)`, `get_geom_node(i)` and
+  `get_site_node(i)` return the generated nodes, so you can hang a camera on a
+  body or swap a geom's material. They are regenerated on every model load;
+  connect to the `rebuilt` signal to re-attach.
+- `rebuild()`, `clear()` and `sync()` are available for manual control.
+
+Not drawn yet: flex / skin deformables, cube and skybox textures, and the
+model's lights and cameras. Nothing is generated inside the editor, because
+`MjWorld` only loads its model when the scene runs.
+
+### Coordinate frames
+
+MuJoCo is Z-up and Godot is Y-up. `MjWorld.y_up` builds the conversion in:
+
+```gdscript
+world.y_up = true
+node.transform = world.body_world_transform(body)   # already Godot's frame
+world.set_xfrc_applied(body, Vector3(0, 20, 0))     # 20 N upward
+```
+
+With `y_up` on, every `Vector3`, `Quaternion` and `Transform3D` that crosses
+the API is in Godot's frame: body / geom / site poses, contacts, center of
+mass, joint anchors and axes, mesh arrays, and the `Vector3` forms of
+`xfrc_applied`. The mapping is `(x, y, z) → (x, z, −y)` applied as a full
+change of coordinates, so an identity pose stays an identity and a body's local
++Z (MuJoCo "up") becomes its local +Y. Raw arrays (`qpos`, `qvel`,
+`sensordata`, the `*_array` forms of `xfrc_applied`) and `geom_size` /
+`site_size` are never converted. `y_up` is off by default, so existing
+projects keep the raw MuJoCo frame.
 
 ### Debugging
 
@@ -248,11 +341,11 @@ types.)
 ```
 CMakeLists.txt                     # fetches MuJoCo + godot-cpp, builds + bundles
 cmake/godot_mujoco.gdextension.in  # manifest template (SONAME from MUJOCO_VERSION)
-src/                               # C++ GDExtension (MjWorld, registration)
+src/                               # C++ GDExtension (MjWorld, MjVisual, registration)
 demo/                              # standard Godot project (GDScript)
   addons/godot_mujoco/*.gdextension
   Main.tscn / HeadlessTest.tscn / ChaosPendulum.tscn / VisualDebug.tscn /
-  ExternalForces.tscn
+  ExternalForces.tscn / Visual.tscn
   models/                          # pendulum, double pendulum, contacts, multi-file MJCF
 scripts/                           # cloud setup, mobile builds, version pins
 ```
@@ -272,7 +365,12 @@ debug — but it does **not** wrap all of MuJoCo's very large C API. The native
 - Full state I/O: `qpos`, `qvel`, `ctrl` (scalar + batch)
 - External forces: per-body world-frame force/torque (`xfrc_applied`, scalar +
   batch + clear) — the hook for coupling Godot-side logic into the solver
-- Kinematics: body position, orientation, full `Transform3D`
+- Kinematics: body position, orientation, full `Transform3D`, bulk
+  all-body / all-geom / all-site transforms
+- Model introspection: geoms and sites (type, size, colour, group, body, local
+  and world pose) and mesh geometry
+- Built-in Z-up → Y-up conversion (`y_up`), and `MjWorld` as a `Node3D`
+- Automatic visuals: the `MjVisual` node
 - Sensors: all sensor data + per-sensor slices
 - Clock: time / timestep
 - Debug: energy, solver warnings, aggregate snapshot
@@ -284,7 +382,7 @@ demand)
 
 - Joint-space applied forces (`qfrc_applied`), actuator force introspection
 - Jacobians and inverse dynamics (`mj_jac*`, `mj_inverse`)
-- Rich model introspection (geoms, sites, cameras, masses, joint ranges, gears)
+- More model introspection (cameras, lights, masses, joint ranges, gears)
 - State save/restore (`mj_getState` / `mj_setState`), keyframes, mocap bodies
 - Ray casting / collision queries (`mj_ray`), option/flag configuration
 - Model editing (`mjSpec`), plugins, deformables/flex
@@ -424,6 +522,7 @@ Focused on being a solid MuJoCo integration for Godot:
 
 - macOS `.dmg` extraction wired into the build (today: `-DGMJ_MUJOCO_ROOT`;
   the `.gdextension` already names `.dylib` outputs).
-- Optional `Node3D` base so the sim can compose with a scene-graph transform.
+- `MjVisual`: deformables (flex / skin), cube textures, and an in-editor
+  preview of the model.
 - Android/iOS **device runtime** (Godot export + `adb`/`xcrun` smoke on an
   emulator or phone). Compile proof is already in CI — see [Mobile](#mobile-ios--android).

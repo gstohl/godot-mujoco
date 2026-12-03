@@ -1,5 +1,7 @@
 #include "mj_world.h"
 
+#include "mj_frame.h"
+
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
@@ -593,12 +595,14 @@ bool MjWorld::set_xfrc_applied(int body_index, const Vector3 &force, const Vecto
 		return false;
 	}
 	mjtNum *xfrc = data->xfrc_applied + (6 * body_index);
-	xfrc[0] = (mjtNum)force.x;
-	xfrc[1] = (mjtNum)force.y;
-	xfrc[2] = (mjtNum)force.z;
-	xfrc[3] = (mjtNum)torque.x;
-	xfrc[4] = (mjtNum)torque.y;
-	xfrc[5] = (mjtNum)torque.z;
+	const Vector3 f = gmj::to_mujoco(force, y_up);
+	const Vector3 t = gmj::to_mujoco(torque, y_up);
+	xfrc[0] = (mjtNum)f.x;
+	xfrc[1] = (mjtNum)f.y;
+	xfrc[2] = (mjtNum)f.z;
+	xfrc[3] = (mjtNum)t.x;
+	xfrc[4] = (mjtNum)t.y;
+	xfrc[5] = (mjtNum)t.z;
 	return true;
 }
 
@@ -608,8 +612,8 @@ Dictionary MjWorld::get_xfrc_applied(int body_index) const {
 		return out;
 	}
 	const mjtNum *xfrc = data->xfrc_applied + (6 * body_index);
-	out["force"] = Vector3((float)xfrc[0], (float)xfrc[1], (float)xfrc[2]);
-	out["torque"] = Vector3((float)xfrc[3], (float)xfrc[4], (float)xfrc[5]);
+	out["force"] = gmj::vec(xfrc, y_up);
+	out["torque"] = gmj::vec(xfrc + 3, y_up);
 	return out;
 }
 
@@ -662,8 +666,7 @@ Vector3 MjWorld::body_world_position(int body_index) const {
 	if (!is_ready() || body_index < 0 || body_index >= model->nbody) {
 		return Vector3();
 	}
-	const mjtNum *xpos = data->xpos + (3 * body_index);
-	return Vector3((float)xpos[0], (float)xpos[1], (float)xpos[2]);
+	return gmj::vec(data->xpos + (3 * body_index), y_up);
 }
 
 Quaternion MjWorld::body_world_quaternion(int body_index) const {
@@ -671,8 +674,7 @@ Quaternion MjWorld::body_world_quaternion(int body_index) const {
 		return Quaternion();
 	}
 	// MuJoCo stores quaternions as (w, x, y, z); Godot's Quaternion is (x, y, z, w).
-	const mjtNum *q = data->xquat + (4 * body_index);
-	return Quaternion((float)q[1], (float)q[2], (float)q[3], (float)q[0]);
+	return gmj::quat(data->xquat + (4 * body_index), y_up);
 }
 
 Transform3D MjWorld::body_world_transform(int body_index) const {
@@ -785,9 +787,9 @@ Array MjWorld::get_contacts() const {
 		const Vector3 force = n * (float)wrench[0] + t1 * (float)wrench[1] + t2 * (float)wrench[2];
 
 		Dictionary d;
-		d["pos"] = Vector3((float)c.pos[0], (float)c.pos[1], (float)c.pos[2]);
-		d["normal"] = n;
-		d["force"] = force;
+		d["pos"] = gmj::vec(c.pos, y_up);
+		d["normal"] = gmj::to_godot(n, y_up);
+		d["force"] = gmj::to_godot(force, y_up);
 		d["distance"] = (double)c.dist;
 		out.push_back(d);
 	}
@@ -799,24 +801,21 @@ Vector3 MjWorld::get_center_of_mass() const {
 		return Vector3();
 	}
 	// subtree_com of the world body (index 0) is the whole-model center of mass.
-	const mjtNum *com = data->subtree_com;
-	return Vector3((float)com[0], (float)com[1], (float)com[2]);
+	return gmj::vec(data->subtree_com, y_up);
 }
 
 Vector3 MjWorld::get_joint_anchor(int joint_index) const {
 	if (!is_ready() || joint_index < 0 || joint_index >= model->njnt) {
 		return Vector3();
 	}
-	const mjtNum *a = data->xanchor + (3 * joint_index);
-	return Vector3((float)a[0], (float)a[1], (float)a[2]);
+	return gmj::vec(data->xanchor + (3 * joint_index), y_up);
 }
 
 Vector3 MjWorld::get_joint_axis(int joint_index) const {
 	if (!is_ready() || joint_index < 0 || joint_index >= model->njnt) {
 		return Vector3();
 	}
-	const mjtNum *a = data->xaxis + (3 * joint_index);
-	return Vector3((float)a[0], (float)a[1], (float)a[2]);
+	return gmj::vec(data->xaxis + (3 * joint_index), y_up);
 }
 
 void MjWorld::sync_physics_process() {
@@ -958,6 +957,8 @@ void MjWorld::_bind_methods() {
 	             "get_model_path");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "steps_per_tick"), "set_steps_per_tick", "get_steps_per_tick");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_step"), "set_auto_step", "get_auto_step");
+
+	_bind_model_methods();
 
 	ADD_SIGNAL(MethodInfo("model_loaded"));
 	ADD_SIGNAL(MethodInfo("load_failed", PropertyInfo(Variant::STRING, "error")));

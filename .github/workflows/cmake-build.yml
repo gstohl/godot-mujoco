@@ -98,6 +98,12 @@ jobs:
             | tee vdebug.log
           grep -q "VISUAL DEBUG DATA TEST: PASS" vdebug.log
 
+      - name: Visual test (introspection / Y-up / MjVisual)
+        run: |
+          ./Godot_v${GODOT_VERSION}_linux.x86_64 --headless --path demo res://VisualTest.tscn 2>&1 \
+            | tee visual.log
+          grep -q "VISUAL TEST: PASS" visual.log
+
       - name: External forces test (xfrc_applied)
         run: |
           ./Godot_v${GODOT_VERSION}_linux.x86_64 --headless --path demo res://ExternalForcesTest.tscn 2>&1 \

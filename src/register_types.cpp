@@ -1,5 +1,6 @@
 #include "register_types.h"
 
+#include "mj_visual.h"
 #include "mj_world.h"
 
 #include <gdextension_interface.h>
@@ -40,6 +41,7 @@ void initialize_godot_mujoco_module(ModuleInitializationLevel p_level) {
 	// The log handler is process-global; install once at scene init.
 	mju_setLogHandler(gmj_log_handler);
 	GDREGISTER_CLASS(MjWorld);
+	GDREGISTER_CLASS(MjVisual);
 }
 
 void uninitialize_godot_mujoco_module(ModuleInitializationLevel p_level) {

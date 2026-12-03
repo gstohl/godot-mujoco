@@ -1,0 +1,45 @@
+<mujoco model="shapes">
+  <!-- One of every drawable geom type, for MjVisual: primitives, an inline
+       mesh, a height field, a textured floor, a site and a hidden collision
+       geom (group 3). Everything is Z-up, as usual for MuJoCo. -->
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.25 0.3 0.36" rgb2="0.34 0.4 0.47"
+             width="256" height="256"/>
+    <material name="grid" texture="grid" texrepeat="1 1" texuniform="true" reflectance="0"/>
+    <material name="gold" rgba="0.95 0.72 0.2 1" specular="0.9" shininess="0.9"/>
+    <mesh name="tetra" vertex="-0.18 -0.14 -0.1  0.18 -0.14 -0.1  0 0.2 -0.1  0 0 0.24"/>
+    <hfield name="bump" nrow="5" ncol="5" size="0.45 0.45 0.18 0.05"
+            elevation="0 0 0 0 0  0 0.4 0.6 0.4 0  0 0.6 1 0.6 0  0 0.4 0.6 0.4 0  0 0 0 0 0"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" size="4 4 0.1" material="grid"/>
+    <geom name="hill" type="hfield" hfield="bump" pos="0 1.4 0" rgba="0.45 0.62 0.4 1"/>
+    <body name="ball" pos="-1.5 0 1.0">
+      <freejoint/>
+      <geom name="ball_geom" type="sphere" size="0.2" rgba="0.9 0.3 0.3 1"/>
+      <site name="ball_top" pos="0 0 0.2" size="0.04" rgba="1 1 0 1"/>
+    </body>
+    <body name="pill" pos="-0.9 0 1.2" euler="0 60 0">
+      <freejoint/>
+      <geom name="pill_geom" type="capsule" size="0.12 0.25" rgba="0.3 0.6 0.9 1"/>
+    </body>
+    <body name="egg" pos="-0.3 0 1.0">
+      <freejoint/>
+      <geom name="egg_geom" type="ellipsoid" size="0.14 0.2 0.28" rgba="0.6 0.4 0.85 1"/>
+    </body>
+    <body name="can" pos="0.3 0 1.3" euler="20 0 0">
+      <freejoint/>
+      <geom name="can_geom" type="cylinder" size="0.16 0.22" material="gold"/>
+    </body>
+    <body name="crate" pos="0.9 0 1.1" euler="0 0 30">
+      <freejoint/>
+      <geom name="crate_geom" type="box" size="0.2 0.15 0.1" rgba="0.95 0.6 0.25 1"/>
+      <geom name="crate_collision" type="box" size="0.21 0.16 0.11" group="3" rgba="1 0 0 0.3"/>
+    </body>
+    <body name="gem" pos="1.5 0 1.0">
+      <freejoint/>
+      <geom name="gem_geom" type="mesh" mesh="tetra" rgba="0.2 0.8 0.6 1"/>
+    </body>
+  </worldbody>
+</mujoco>

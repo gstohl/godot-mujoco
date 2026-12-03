@@ -5,7 +5,7 @@ extends Node3D
 # points, contact-force arrows, body frames, joint axes, center of mass) as
 # line primitives on top of the scene. Assign `world` (in the inspector or from
 # code) and toggle what to show. MuJoCo is Z-up; this maps its world frame into
-# Godot's Y-up.
+# Godot's Y-up (and leaves it alone when the world's `y_up` option is on).
 
 @export var world: MjWorld
 @export var show_body_frames := true
@@ -30,7 +30,10 @@ func _ready() -> void:
 	add_child(_mi)
 
 # MuJoCo (Z-up, right-handed) -> Godot (Y-up). A proper rotation (-90° about X).
+# A world with `y_up` enabled already answers in Godot's frame.
 func m2g(v: Vector3) -> Vector3:
+	if world.y_up:
+		return v
 	return Vector3(v.x, v.z, -v.y)
 
 func _process(_delta: float) -> void:
