@@ -7,6 +7,8 @@
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/xml_parser.hpp>
 #include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/core/math.hpp>
+#include <godot_cpp/templates/local_vector.hpp>
 #include <godot_cpp/variant/basis.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -791,6 +793,291 @@ void MjWorld::zero_xfrc_applied() {
 	memset(data->xfrc_applied, 0, sizeof(mjtNum) * 6 * (size_t)model->nbody);
 }
 
+bool MjWorld::fail_call(const char *method, const String &msg) {
+	last_error = msg;
+	UtilityFunctions::push_error(String("MjWorld.") + method + String(": ") + last_error);
+	return false;
+}
+
+// The mirrored enum is bound to GDScript; keep it in lockstep with mjtState.
+static_assert(mjNSTATE == 15, "Update MjWorld::StateComponent to match mjtState in this MuJoCo version");
+static_assert((int)MjWorld::STATE_PHYSICS == (int)mjSTATE_PHYSICS, "STATE_PHYSICS out of sync with mjtState");
+static_assert((int)MjWorld::STATE_FULLPHYSICS == (int)mjSTATE_FULLPHYSICS,
+              "STATE_FULLPHYSICS out of sync with mjtState");
+static_assert((int)MjWorld::STATE_USER == (int)mjSTATE_USER, "STATE_USER out of sync with mjtState");
+static_assert((int)MjWorld::STATE_INTEGRATION == (int)mjSTATE_INTEGRATION,
+              "STATE_INTEGRATION out of sync with mjtState");
+
+// mj_stateSize() treats an out-of-range signature as a fatal error, so it must
+// be rejected before it reaches MuJoCo.
+static bool gmj_valid_state_sig(int sig) {
+	return sig > 0 && sig < (1 << mjNSTATE);
+}
+
+int MjWorld::get_state_size(int sig) const {
+	if (!is_ready() || !gmj_valid_state_sig(sig)) {
+		return -1;
+	}
+	return mj_stateSize(model, sig);
+}
+
+PackedFloat64Array MjWorld::get_state(int sig) const {
+	PackedFloat64Array out;
+	if (!is_ready() || !gmj_valid_state_sig(sig)) {
+		return out;
+	}
+	const int n = mj_stateSize(model, sig);
+	if (n <= 0) {
+		return out;
+	}
+	out.resize(n);
+	if constexpr (std::is_same_v<mjtNum, double>) {
+		mj_getState(model, data, out.ptrw(), sig);
+	} else {
+		LocalVector<mjtNum> tmp;
+		tmp.resize(n);
+		mj_getState(model, data, tmp.ptr(), sig);
+		double *dst = out.ptrw();
+		for (int i = 0; i < n; ++i) {
+			dst[i] = static_cast<double>(tmp[i]);
+		}
+	}
+	return out;
+}
+
+bool MjWorld::set_state(const PackedFloat64Array &state, int sig) {
+	if (!is_ready()) {
+		return fail_call("set_state", "world is not ready");
+	}
+	if (!gmj_valid_state_sig(sig)) {
+		return fail_call("set_state", "invalid state signature: " + String::num_int64(sig));
+	}
+	const int n = mj_stateSize(model, sig);
+	if ((int)state.size() != n) {
+		return fail_call("set_state", "set_state expects " + String::num_int64(n) + " values for signature " +
+		                                      String::num_int64(sig) + ", got " +
+		                                      String::num_int64(state.size()));
+	}
+	if (n > 0) {
+		if constexpr (std::is_same_v<mjtNum, double>) {
+			mj_setState(model, data, state.ptr(), sig);
+		} else {
+			LocalVector<mjtNum> tmp;
+			tmp.resize(n);
+			write_mjt_array(tmp.ptr(), state, n);
+			mj_setState(model, data, tmp.ptr(), sig);
+		}
+	}
+	// Recompute derived quantities so queries match the restored state. This
+	// does not touch the integration state itself, so stepping on from here
+	// reproduces the original trajectory.
+	mjModel *m = model;
+	mjData *d = data;
+	if (!gmj_guarded([&]() { mj_forward(m, d); })) {
+		return handle_fatal_error("set_state");
+	}
+	return true;
+}
+
+int MjWorld::get_nkey() const {
+	return is_ready() ? model->nkey : -1;
+}
+
+int MjWorld::keyframe_id(const String &name) const {
+	if (!is_ready()) {
+		return -1;
+	}
+	return mj_name2id(model, mjOBJ_KEY, name.utf8().get_data());
+}
+
+String MjWorld::keyframe_name(int id) const {
+	if (!is_ready() || id < 0 || id >= model->nkey) {
+		return String();
+	}
+	const char *name = mj_id2name(model, mjOBJ_KEY, id);
+	return name != nullptr ? String::utf8(name) : String();
+}
+
+bool MjWorld::reset_to_keyframe(int key_index) {
+	if (!is_ready()) {
+		return fail_call("reset_to_keyframe", "world is not ready");
+	}
+	if (key_index < 0 || key_index >= model->nkey) {
+		return fail_call("reset_to_keyframe", "keyframe index out of range: " + String::num_int64(key_index));
+	}
+	mjModel *m = model;
+	mjData *d = data;
+	if (!gmj_guarded([&]() {
+		    mj_resetDataKeyframe(m, d, key_index);
+		    mj_forward(m, d);
+	    })) {
+		return handle_fatal_error("reset_to_keyframe");
+	}
+	time_accumulator = 0.0;
+	return true;
+}
+
+bool MjWorld::save_keyframe(int key_index) {
+	if (!is_ready()) {
+		return fail_call("save_keyframe", "world is not ready");
+	}
+	if (key_index < 0 || key_index >= model->nkey) {
+		return fail_call("save_keyframe", "keyframe index out of range: " + String::num_int64(key_index));
+	}
+	mj_setKeyframe(model, data, key_index);
+	return true;
+}
+
+int MjWorld::get_nmocap() const {
+	return is_ready() ? model->nmocap : -1;
+}
+
+int MjWorld::mocap_slot_quiet(int body_index) const {
+	if (!is_ready() || body_index < 0 || body_index >= model->nbody) {
+		return -1;
+	}
+	return model->body_mocapid[body_index];
+}
+
+int MjWorld::mocap_slot(int body_index, const char *method) {
+	if (!is_ready()) {
+		fail_call(method, "world is not ready");
+		return -1;
+	}
+	if (body_index < 0 || body_index >= model->nbody) {
+		fail_call(method, "body index out of range: " + String::num_int64(body_index));
+		return -1;
+	}
+	const int slot = model->body_mocapid[body_index];
+	if (slot < 0) {
+		fail_call(method, "body " + String::num_int64(body_index) + " is not a mocap body");
+	}
+	return slot;
+}
+
+bool MjWorld::is_mocap_body(int body_index) const {
+	return mocap_slot_quiet(body_index) >= 0;
+}
+
+bool MjWorld::set_mocap_position(int body_index, const Vector3 &position) {
+	const int slot = mocap_slot(body_index, "set_mocap_position");
+	if (slot < 0) {
+		return false;
+	}
+	mjtNum *p = data->mocap_pos + (3 * slot);
+	p[0] = (mjtNum)position.x;
+	p[1] = (mjtNum)position.y;
+	p[2] = (mjtNum)position.z;
+	return true;
+}
+
+Vector3 MjWorld::get_mocap_position(int body_index) const {
+	const int slot = mocap_slot_quiet(body_index);
+	if (slot < 0) {
+		return Vector3();
+	}
+	const mjtNum *p = data->mocap_pos + (3 * slot);
+	return Vector3((float)p[0], (float)p[1], (float)p[2]);
+}
+
+bool MjWorld::set_mocap_quaternion(int body_index, const Quaternion &quaternion) {
+	const int slot = mocap_slot(body_index, "set_mocap_quaternion");
+	if (slot < 0) {
+		return false;
+	}
+	// MuJoCo expects a unit quaternion; normalize in double precision and
+	// refuse a degenerate one rather than writing NaNs into the solver.
+	const double x = quaternion.x, y = quaternion.y, z = quaternion.z, w = quaternion.w;
+	const double len = Math::sqrt(x * x + y * y + z * z + w * w);
+	if (!Math::is_finite(len) || len < 1e-9) {
+		return fail_call("set_mocap_quaternion", "quaternion has zero or non-finite length");
+	}
+	// Godot's Quaternion is (x, y, z, w); MuJoCo stores (w, x, y, z).
+	mjtNum *q = data->mocap_quat + (4 * slot);
+	q[0] = (mjtNum)(w / len);
+	q[1] = (mjtNum)(x / len);
+	q[2] = (mjtNum)(y / len);
+	q[3] = (mjtNum)(z / len);
+	return true;
+}
+
+Quaternion MjWorld::get_mocap_quaternion(int body_index) const {
+	const int slot = mocap_slot_quiet(body_index);
+	if (slot < 0) {
+		return Quaternion();
+	}
+	const mjtNum *q = data->mocap_quat + (4 * slot);
+	return Quaternion((float)q[1], (float)q[2], (float)q[3], (float)q[0]);
+}
+
+bool MjWorld::set_mocap_transform(int body_index, const Transform3D &transform) {
+	if (mocap_slot(body_index, "set_mocap_transform") < 0) {
+		return false;
+	}
+	// Validate the rotation first so a bad basis leaves the pose untouched.
+	if (!set_mocap_quaternion(body_index, transform.basis.orthonormalized().get_rotation_quaternion())) {
+		return false;
+	}
+	return set_mocap_position(body_index, transform.origin);
+}
+
+Transform3D MjWorld::get_mocap_transform(int body_index) const {
+	if (mocap_slot_quiet(body_index) < 0) {
+		return Transform3D();
+	}
+	return Transform3D(Basis(get_mocap_quaternion(body_index)), get_mocap_position(body_index));
+}
+
+Dictionary MjWorld::raycast(const Vector3 &origin, const Vector3 &direction, double max_distance, bool include_static,
+                            int exclude_body, const PackedInt32Array &geom_groups) const {
+	Dictionary out;
+	if (!is_ready()) {
+		return out;
+	}
+	const double dx = direction.x, dy = direction.y, dz = direction.z;
+	const double len = Math::sqrt(dx * dx + dy * dy + dz * dz);
+	if (!Math::is_finite(len) || len < 1e-12 || !origin.is_finite()) {
+		return out;
+	}
+	// A unit direction makes mj_ray's return value a distance in meters.
+	const mjtNum pnt[3] = {(mjtNum)origin.x, (mjtNum)origin.y, (mjtNum)origin.z};
+	const mjtNum vec[3] = {(mjtNum)(dx / len), (mjtNum)(dy / len), (mjtNum)(dz / len)};
+
+	mjtByte groups[mjNGROUP] = {0};
+	const mjtByte *group_filter = nullptr;
+	if (!geom_groups.is_empty()) {
+		for (int64_t i = 0; i < geom_groups.size(); ++i) {
+			const int g = geom_groups[i];
+			if (g >= 0 && g < mjNGROUP) {
+				groups[g] = 1;
+			}
+		}
+		group_filter = groups;
+	}
+	// mj_ray skips the exclusion for any id that is not a real body.
+	const int bodyexclude = (exclude_body >= 0 && exclude_body < model->nbody) ? exclude_body : -1;
+
+	int geomid = -1;
+	mjtNum normal[3] = {0, 0, 0};
+	const mjtNum dist =
+	        mj_ray(model, data, pnt, vec, group_filter, include_static ? 1 : 0, bodyexclude, &geomid, normal);
+	if (dist < 0 || geomid < 0 || geomid >= model->ngeom) {
+		return out;
+	}
+	if (max_distance > 0.0 && (double)dist > max_distance) {
+		return out;
+	}
+	const char *name = mj_id2name(model, mjOBJ_GEOM, geomid);
+	out["distance"] = (double)dist;
+	out["position"] = Vector3((float)(pnt[0] + dist * vec[0]), (float)(pnt[1] + dist * vec[1]),
+	                          (float)(pnt[2] + dist * vec[2]));
+	out["normal"] = Vector3((float)normal[0], (float)normal[1], (float)normal[2]);
+	out["geom_id"] = geomid;
+	out["geom_name"] = name != nullptr ? String::utf8(name) : String();
+	out["body_id"] = model->geom_bodyid[geomid];
+	return out;
+}
+
 PackedFloat64Array MjWorld::get_sensordata() const {
 	if (!is_ready()) {
 		return PackedFloat64Array();
@@ -940,6 +1227,13 @@ Array MjWorld::get_contacts() const {
 		d["normal"] = n;
 		d["force"] = force;
 		d["distance"] = (double)c.dist;
+		// Geom ids are -1 for flex contacts; body ids follow from the geoms.
+		const int g1 = c.geom[0];
+		const int g2 = c.geom[1];
+		d["geom1"] = g1;
+		d["geom2"] = g2;
+		d["body1"] = (g1 >= 0 && g1 < model->ngeom) ? model->geom_bodyid[g1] : -1;
+		d["body2"] = (g2 >= 0 && g2 < model->ngeom) ? model->geom_bodyid[g2] : -1;
 		out.push_back(d);
 	}
 	return out;
@@ -1107,6 +1401,32 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_xfrc_applied_array", "values"), &MjWorld::set_xfrc_applied_array);
 	ClassDB::bind_method(D_METHOD("zero_xfrc_applied"), &MjWorld::zero_xfrc_applied);
 
+	ClassDB::bind_method(D_METHOD("get_state_size", "sig"), &MjWorld::get_state_size,
+	                     DEFVAL((int)STATE_INTEGRATION));
+	ClassDB::bind_method(D_METHOD("get_state", "sig"), &MjWorld::get_state, DEFVAL((int)STATE_INTEGRATION));
+	ClassDB::bind_method(D_METHOD("set_state", "state", "sig"), &MjWorld::set_state,
+	                     DEFVAL((int)STATE_INTEGRATION));
+
+	ClassDB::bind_method(D_METHOD("get_nkey"), &MjWorld::get_nkey);
+	ClassDB::bind_method(D_METHOD("keyframe_id", "name"), &MjWorld::keyframe_id);
+	ClassDB::bind_method(D_METHOD("keyframe_name", "id"), &MjWorld::keyframe_name);
+	ClassDB::bind_method(D_METHOD("reset_to_keyframe", "key_index"), &MjWorld::reset_to_keyframe);
+	ClassDB::bind_method(D_METHOD("save_keyframe", "key_index"), &MjWorld::save_keyframe);
+
+	ClassDB::bind_method(D_METHOD("get_nmocap"), &MjWorld::get_nmocap);
+	ClassDB::bind_method(D_METHOD("is_mocap_body", "body_index"), &MjWorld::is_mocap_body);
+	ClassDB::bind_method(D_METHOD("set_mocap_position", "body_index", "position"), &MjWorld::set_mocap_position);
+	ClassDB::bind_method(D_METHOD("get_mocap_position", "body_index"), &MjWorld::get_mocap_position);
+	ClassDB::bind_method(D_METHOD("set_mocap_quaternion", "body_index", "quaternion"),
+	                     &MjWorld::set_mocap_quaternion);
+	ClassDB::bind_method(D_METHOD("get_mocap_quaternion", "body_index"), &MjWorld::get_mocap_quaternion);
+	ClassDB::bind_method(D_METHOD("set_mocap_transform", "body_index", "transform"), &MjWorld::set_mocap_transform);
+	ClassDB::bind_method(D_METHOD("get_mocap_transform", "body_index"), &MjWorld::get_mocap_transform);
+
+	ClassDB::bind_method(D_METHOD("raycast", "origin", "direction", "max_distance", "include_static",
+	                              "exclude_body", "geom_groups"),
+	                     &MjWorld::raycast, DEFVAL(0.0), DEFVAL(true), DEFVAL(-1), DEFVAL(PackedInt32Array()));
+
 	ClassDB::bind_method(D_METHOD("get_sensordata"), &MjWorld::get_sensordata);
 	ClassDB::bind_method(D_METHOD("get_sensor", "sensor_index"), &MjWorld::get_sensor);
 
@@ -1156,4 +1476,24 @@ void MjWorld::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("model_loaded"));
 	ADD_SIGNAL(MethodInfo("load_failed", PropertyInfo(Variant::STRING, "error")));
 	ADD_SIGNAL(MethodInfo("simulation_error", PropertyInfo(Variant::STRING, "error")));
+
+	BIND_ENUM_CONSTANT(STATE_TIME);
+	BIND_ENUM_CONSTANT(STATE_QPOS);
+	BIND_ENUM_CONSTANT(STATE_QVEL);
+	BIND_ENUM_CONSTANT(STATE_ACT);
+	BIND_ENUM_CONSTANT(STATE_HISTORY);
+	BIND_ENUM_CONSTANT(STATE_WARMSTART);
+	BIND_ENUM_CONSTANT(STATE_CTRL);
+	BIND_ENUM_CONSTANT(STATE_QFRC_APPLIED);
+	BIND_ENUM_CONSTANT(STATE_XFRC_APPLIED);
+	BIND_ENUM_CONSTANT(STATE_EQ_ACTIVE);
+	BIND_ENUM_CONSTANT(STATE_MOCAP_POS);
+	BIND_ENUM_CONSTANT(STATE_MOCAP_QUAT);
+	BIND_ENUM_CONSTANT(STATE_USERDATA);
+	BIND_ENUM_CONSTANT(STATE_PLUGIN);
+	BIND_ENUM_CONSTANT(STATE_PLASTIC);
+	BIND_ENUM_CONSTANT(STATE_PHYSICS);
+	BIND_ENUM_CONSTANT(STATE_FULLPHYSICS);
+	BIND_ENUM_CONSTANT(STATE_USER);
+	BIND_ENUM_CONSTANT(STATE_INTEGRATION);
 }

@@ -2,10 +2,12 @@
 #define GODOT_MUJOCO_MJ_WORLD_H
 
 #include <godot_cpp/classes/node.hpp>
+#include <godot_cpp/core/binder_common.hpp>
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_float64_array.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/quaternion.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
@@ -73,6 +75,16 @@ class MjWorld : public Node {
 	// state it left behind, and emits `simulation_error`. Always returns false.
 	bool handle_fatal_error(const String &where);
 
+	// Records `msg` as last_error, pushes "MjWorld.<method>: <msg>" and returns
+	// false. Shared by the setters added for state / keyframes / mocap.
+	bool fail_call(const char *method, const String &msg);
+
+	// Resolves a body index to its mocap slot, or -1 (with last_error set and
+	// an error pushed when `method` is given) if the world is not ready, the
+	// index is out of range or the body is not a mocap body.
+	int mocap_slot(int body_index, const char *method);
+	int mocap_slot_quiet(int body_index) const;
+
 	void sync_physics_process();
 
 protected:
@@ -81,6 +93,31 @@ protected:
 public:
 	MjWorld();
 	~MjWorld();
+
+	// State components for get_state()/set_state(), mirroring mjtState. OR
+	// them together or use one of the presets (STATE_PHYSICS, ...).
+	enum StateComponent {
+		STATE_TIME = 1 << 0,
+		STATE_QPOS = 1 << 1,
+		STATE_QVEL = 1 << 2,
+		STATE_ACT = 1 << 3,
+		STATE_HISTORY = 1 << 4,
+		STATE_WARMSTART = 1 << 5,
+		STATE_CTRL = 1 << 6,
+		STATE_QFRC_APPLIED = 1 << 7,
+		STATE_XFRC_APPLIED = 1 << 8,
+		STATE_EQ_ACTIVE = 1 << 9,
+		STATE_MOCAP_POS = 1 << 10,
+		STATE_MOCAP_QUAT = 1 << 11,
+		STATE_USERDATA = 1 << 12,
+		STATE_PLUGIN = 1 << 13,
+		STATE_PLASTIC = 1 << 14,
+		STATE_PHYSICS = STATE_QPOS | STATE_QVEL | STATE_ACT | STATE_HISTORY | STATE_PLASTIC,
+		STATE_FULLPHYSICS = STATE_TIME | STATE_PHYSICS | STATE_PLUGIN,
+		STATE_USER = STATE_CTRL | STATE_QFRC_APPLIED | STATE_XFRC_APPLIED | STATE_EQ_ACTIVE | STATE_MOCAP_POS |
+		             STATE_MOCAP_QUAT | STATE_USERDATA,
+		STATE_INTEGRATION = STATE_FULLPHYSICS | STATE_USER | STATE_WARMSTART,
+	};
 
 	// Lifecycle.
 	bool load_model(const String &xml_path);
@@ -145,6 +182,55 @@ public:
 	bool set_xfrc_applied_array(const PackedFloat64Array &values);
 	void zero_xfrc_applied();
 
+	// State save / restore (mj_getState / mj_setState). `sig` is a bitmask of
+	// StateComponent values; the default STATE_INTEGRATION is everything the
+	// integrator needs, so restoring it and stepping again reproduces the same
+	// trajectory. get_state_size() returns -1 and get_state() an empty array
+	// when not ready or `sig` is invalid. set_state() requires an array of
+	// exactly get_state_size(sig) values and runs forward() afterwards so
+	// poses / sensors / contacts match the restored state.
+	int get_state_size(int sig = STATE_INTEGRATION) const;
+	PackedFloat64Array get_state(int sig = STATE_INTEGRATION) const;
+	bool set_state(const PackedFloat64Array &state, int sig = STATE_INTEGRATION);
+
+	// Keyframes (<keyframe><key .../></keyframe> in MJCF).
+	// reset_to_keyframe() resets the data, loads the keyframe
+	// (mj_resetDataKeyframe) and runs forward(). save_keyframe() overwrites a
+	// keyframe slot with the current state (mj_setKeyframe); slots cannot be
+	// added at runtime.
+	int get_nkey() const; // -1 when not ready
+	int keyframe_id(const String &name) const;
+	String keyframe_name(int id) const;
+	bool reset_to_keyframe(int key_index);
+	bool save_keyframe(int key_index);
+
+	// Mocap bodies (<body mocap="true">): kinematic targets whose pose is set
+	// from outside the solver, typically welded to a dynamic body to drag it.
+	// All calls take the *body* index (as returned by body_id()) and use the
+	// raw MuJoCo world frame. A new pose takes effect on the next step() or
+	// forward(). Setters fail on a body that is not a mocap body; getters
+	// return a zero vector / identity for one.
+	int get_nmocap() const; // -1 when not ready
+	bool is_mocap_body(int body_index) const;
+	bool set_mocap_position(int body_index, const Vector3 &position);
+	Vector3 get_mocap_position(int body_index) const;
+	bool set_mocap_quaternion(int body_index, const Quaternion &quaternion);
+	Quaternion get_mocap_quaternion(int body_index) const;
+	bool set_mocap_transform(int body_index, const Transform3D &transform);
+	Transform3D get_mocap_transform(int body_index) const;
+
+	// Ray casting (mj_ray) against the model's geoms, in the raw MuJoCo world
+	// frame and against the poses of the last step()/forward(). `direction`
+	// need not be normalized. Returns {} on a miss, otherwise
+	// { distance, position, normal, geom_id, geom_name, body_id }.
+	//   max_distance   <= 0 means unlimited.
+	//   include_static false skips geoms on bodies fixed to the world.
+	//   exclude_body   body index whose geoms are ignored (-1: none).
+	//   geom_groups    geom groups (0..5) to test; empty tests every group.
+	Dictionary raycast(const Vector3 &origin, const Vector3 &direction, double max_distance = 0.0,
+	                   bool include_static = true, int exclude_body = -1,
+	                   const PackedInt32Array &geom_groups = PackedInt32Array()) const;
+
 	// Sensor readout.
 	PackedFloat64Array get_sensordata() const;
 	PackedFloat64Array get_sensor(int sensor_index) const;
@@ -168,7 +254,7 @@ public:
 	Dictionary get_debug_info() const; // aggregate snapshot for logging/inspection
 
 	// Visual-debug geometry (MuJoCo world frame; feed a MjDebugDraw overlay).
-	Array get_contacts() const;         // [{ pos, normal, force, distance }]
+	Array get_contacts() const;         // [{ pos, normal, force, distance, geom1, geom2, body1, body2 }]
 	Vector3 get_center_of_mass() const; // whole-model COM
 	Vector3 get_joint_anchor(int joint_index) const;
 	Vector3 get_joint_axis(int joint_index) const;
@@ -197,5 +283,7 @@ public:
 };
 
 } // namespace godot
+
+VARIANT_ENUM_CAST(godot::MjWorld::StateComponent);
 
 #endif // GODOT_MUJOCO_MJ_WORLD_H
