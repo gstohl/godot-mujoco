@@ -1,0 +1,24 @@
+<mujoco model="arena_overflow">
+  <!--
+    Deliberately starved of memory: the boxes load and fall fine, but once they
+    pile up on the plane MuJoCo runs out of its arena and raises a fatal error
+    (mj_stackAlloc). Used to test that a fatal error is reported instead of
+    terminating the process.
+  -->
+  <size memory="32K"/>
+  <worldbody>
+    <geom type="plane" size="5 5 .1"/>
+    <body pos='0 0 0.5'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.25 0 0.5'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.5 0 0.5'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.75 0 0.5'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0 0 0.8'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.25 0 0.8'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.5 0 0.8'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.75 0 0.8'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0 0 1.1'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.25 0 1.1'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.5 0 1.1'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+    <body pos='0.75 0 1.1'><freejoint/><geom type='box' size='.1 .1 .1'/></body>
+  </worldbody>
+</mujoco>

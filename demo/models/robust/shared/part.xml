@@ -1,0 +1,6 @@
+<mujocoinclude>
+  <body name="part" pos="0 0 1">
+    <freejoint/>
+    <geom type="mesh" mesh="tetra"/>
+  </body>
+</mujocoinclude>

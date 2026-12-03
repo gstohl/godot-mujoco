@@ -30,7 +30,14 @@ namespace godot {
 // separate threads are fine.
 //
 // Signals: `model_loaded` after a successful load; `load_failed(error)` after
-// any failed load (the previous model, if any, is left intact).
+// any failed load (the previous model, if any, is left intact);
+// `simulation_error(error)` when MuJoCo raises a fatal error while stepping.
+//
+// Fatal errors: MuJoCo's unrecoverable errors (for example running out of its
+// memory arena) would normally terminate the process. They are caught instead:
+// the failing call returns false, `last_error` holds the message, and because
+// the interrupted call leaves the state half-updated, the simulation is reset
+// to the model's initial state (or freed, if the reset fails too).
 //
 // Getters never push_error. Use `is_ready()` as the authoritative check:
 // dimension getters return -1 when not ready; value getters return 0 / empty
@@ -47,6 +54,10 @@ class MjWorld : public Node {
 	String model_path;
 	int steps_per_tick = 1;
 	bool auto_step = false;
+	bool real_time = false;
+	double time_scale = 1.0;
+	int max_steps_per_tick = 256;
+	double time_accumulator = 0.0; // real time owed to the simulation, in seconds
 
 	// Builds a model+data from an in-memory MJCF buffer via MuJoCo's VFS and,
 	// on success, swaps it in (leaving any existing model intact on failure).
@@ -57,6 +68,10 @@ class MjWorld : public Node {
 	bool commit_vfs_model(mjVFS_ *vfs, const String &main_name);
 
 	bool fail_load(const String &msg);
+
+	// Reports a MuJoCo fatal error caught during `where`, resets the simulation
+	// state it left behind, and emits `simulation_error`. Always returns false.
+	bool handle_fatal_error(const String &where);
 
 	void sync_physics_process();
 
@@ -74,6 +89,11 @@ public:
 	bool is_ready() const;
 	void reset();
 	bool step(int n);
+	// Advances the simulation by `delta` seconds of real time (scaled by
+	// `time_scale`), carrying any remainder smaller than one timestep over to
+	// the next call. Runs at most `max_steps_per_tick` steps and drops the
+	// backlog beyond that. Returns the number of steps taken, or -1 on error.
+	int advance(double delta);
 	void forward();
 
 	// Model dimensions. -1 when not ready.
@@ -87,7 +107,7 @@ public:
 	// Simulation clock. 0 when not ready.
 	double get_time() const;
 	double get_timestep() const;
-	void set_timestep(double dt);
+	bool set_timestep(double dt); // false (and push_error) when not ready or dt is not > 0
 
 	// Name / id lookup.
 	int body_id(const String &name) const;
@@ -161,6 +181,16 @@ public:
 	int get_steps_per_tick() const;
 	void set_auto_step(bool p_enabled);
 	bool get_auto_step() const;
+	// Auto-step modes. With `real_time` off, every physics tick runs exactly
+	// `steps_per_tick` steps, so simulation speed depends on the timestep and
+	// the physics tick rate. With it on, every tick runs advance(delta), so
+	// simulated time follows wall-clock time (times `time_scale`).
+	void set_real_time(bool p_enabled);
+	bool get_real_time() const;
+	void set_time_scale(double p_scale);
+	double get_time_scale() const;
+	void set_max_steps_per_tick(int p_steps);
+	int get_max_steps_per_tick() const;
 
 	void _ready() override;
 	void _physics_process(double delta) override;

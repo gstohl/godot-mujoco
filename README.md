@@ -148,8 +148,9 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
 ### `MjWorld` API
 
 - Lifecycle: `load_model(path)`, `load_model_from_string(xml)`, `free_model()`,
-  `is_ready()`, `reset()`, `step(n=1)`, `forward()`
-- Signals: `model_loaded`, `load_failed(error)`
+  `is_ready()`, `reset()`, `step(n=1)`, `advance(delta)` (steps by `delta`
+  seconds of real time, returns the number of steps taken), `forward()`
+- Signals: `model_loaded`, `load_failed(error)`, `simulation_error(error)`
 - Dimensions: `get_nq()`, `get_nv()`, `get_nu()`, `get_nbody()`, `get_njnt()`,
   `get_nsensor()`
 - Clock: `get_time()`, `get_timestep()`, `set_timestep(dt)`
@@ -174,13 +175,21 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
 - Visual debug: `get_contacts()`, `get_center_of_mass()`, `get_joint_anchor(i)`,
   `get_joint_axis(i)`, plus the `MjDebugDraw` overlay node
 - Properties: `model_path` (setting it while the node is in-tree reloads),
-  `steps_per_tick`, `auto_step` (`_physics_process` is enabled only when this
-  is true)
+  `auto_step` (`_physics_process` is enabled only when this is true),
+  `steps_per_tick`, `real_time`, `time_scale`, `max_steps_per_tick` (see
+  [Stepping modes](#stepping-modes))
 
 > Getters never `push_error`. Call `is_ready()` first: dimension getters return
 > `-1` when not ready; value getters return `0` / empty when not ready or out of
 > range. Setters return `false`, set `last_error`, and `push_error` on failure.
 > `free_model()` clears `last_error`.
+>
+> MuJoCo's fatal errors (for example running out of its memory arena, fixed by
+> raising `<size memory="..."/>`) do not terminate the editor or game. The
+> failing `step()` / `advance()` returns `false` / `-1`, `last_error` holds
+> MuJoCo's message and `simulation_error(error)` is emitted. The interrupted
+> call leaves the state half-updated, so the simulation is reset to the model's
+> initial state, and `auto_step` turns itself off.
 >
 > MuJoCo is Z-up; Godot is Y-up. Kinematics queries return raw MuJoCo world-frame
 > values — remap axes in your scene as needed. `mj_step` evaluates sensors before
@@ -293,16 +302,35 @@ demand)
 Adding a wrapper is typically a few lines in `src/mj_world.cpp` plus a
 `ClassDB::bind_method` entry. Open an issue for the calls you need.
 
+## Stepping modes
+
+`auto_step` steps the simulation on every physics tick, in one of two modes:
+
+- **Fixed count** (default): each tick runs exactly `steps_per_tick` steps.
+  Simulated time per tick is `steps_per_tick * timestep`, so how fast the
+  simulation runs depends on the model's timestep and the project's physics
+  tick rate. Deterministic, and the right choice for training or tests.
+- **Real time** (`real_time = true`): each tick runs as many steps as the
+  elapsed time calls for, carrying the remainder over to the next tick, so one
+  simulated second takes one real second whatever the timestep. `time_scale`
+  speeds it up or slows it down (`0` pauses). When a tick would need more than
+  `max_steps_per_tick` steps (default 256), it runs that many and drops the
+  backlog, so a slow frame cannot snowball.
+
+To drive real-time stepping yourself, leave `auto_step` off and call
+`world.advance(delta)` from your own `_physics_process`.
+
 ## Loading models in exported games
 
 `load_model()` reads through Godot's filesystem (`FileAccess`) and hands the
 bytes to MuJoCo via its in-memory VFS, so `res://` models work in an **exported**
-game, not just the editor. It walks the MJCF for `<include file>`, compiler
-`meshdir` / `texturedir` / `assetdir`, and `file="..."` assets, and copies only
-those into the VFS (skipping `.godot`, `addons/`, and binaries). A model next to
-the rest of the project does **not** pull the whole tree into RAM. See
-[`demo/models/multifile/`](demo/models/multifile) for an `<include>` + mesh
-example.
+game, not just the editor. It parses the MJCF for `<include file>`, compiler
+`meshdir` / `texturedir` / `assetdir`, and the `file` attributes of assets, and
+copies only those into the VFS (skipping `.godot`, `addons/`, and binaries). A
+model next to the rest of the project does **not** pull the whole tree into RAM.
+Paths may point outside the model's folder (`../shared/arm.xml`,
+`meshdir="../meshes"`). See [`demo/models/multifile/`](demo/models/multifile)
+for an `<include>` + mesh example.
 
 - For an exported game, add your `.xml`/`.mjcf` **and referenced assets** (meshes,
   textures, included files) to the export's non-resource filter so they're packed

@@ -195,6 +195,7 @@ FetchContent_MakeAvailable(godot-cpp)
 # ---------------------------------------------------------------------------
 add_library(godot_mujoco SHARED
     src/register_types.cpp
+    src/mj_error.cpp
     src/mj_world.cpp)
 
 target_link_libraries(godot_mujoco PRIVATE godot-cpp "${MUJOCO_LINK_LIB}")
