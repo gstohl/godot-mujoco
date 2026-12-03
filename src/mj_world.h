@@ -85,6 +85,10 @@ class MjWorld : public Node3D {
 
 	bool fail_load(const String &msg);
 
+	// Reports a MuJoCo fatal error caught during `where`, resets the simulation
+	// state it left behind, and emits `simulation_error`. Always returns false.
+	bool handle_fatal_error(const String &where);
+
 	// Records `msg` as last_error, pushes "MjWorld.<method>: <msg>" and returns
 	// false. Shared by the setters added for state / keyframes / mocap.
 	bool fail_call(const char *method, const String &msg);
@@ -94,9 +98,6 @@ class MjWorld : public Node3D {
 	// index is out of range or the body is not a mocap body.
 	int mocap_slot(int body_index, const char *method);
 	int mocap_slot_quiet(int body_index) const;
-	// Reports a MuJoCo fatal error caught during `where`, resets the simulation
-	// state it left behind, and emits `simulation_error`. Always returns false.
-	bool handle_fatal_error(const String &where);
 
 	void sync_physics_process();
 

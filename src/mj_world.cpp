@@ -874,7 +874,11 @@ bool MjWorld::set_state(const PackedFloat64Array &state, int sig) {
 	// Recompute derived quantities so queries match the restored state. This
 	// does not touch the integration state itself, so stepping on from here
 	// reproduces the original trajectory.
-	mj_forward(model, data);
+	mjModel *m = model;
+	mjData *d = data;
+	if (!gmj_guarded([&]() { mj_forward(m, d); })) {
+		return handle_fatal_error("set_state");
+	}
 	return true;
 }
 
@@ -904,8 +908,15 @@ bool MjWorld::reset_to_keyframe(int key_index) {
 	if (key_index < 0 || key_index >= model->nkey) {
 		return fail_call("reset_to_keyframe", "keyframe index out of range: " + String::num_int64(key_index));
 	}
-	mj_resetDataKeyframe(model, data, key_index);
-	mj_forward(model, data);
+	mjModel *m = model;
+	mjData *d = data;
+	if (!gmj_guarded([&]() {
+		    mj_resetDataKeyframe(m, d, key_index);
+		    mj_forward(m, d);
+	    })) {
+		return handle_fatal_error("reset_to_keyframe");
+	}
+	time_accumulator = 0.0;
 	return true;
 }
 
