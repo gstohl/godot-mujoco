@@ -8,12 +8,9 @@
 # Godot import cache
 /demo/.godot/
 
-# Built + bundled binaries (produced by the CMake build, not source)
-/demo/addons/godot_mujoco/bin/*.so
-/demo/addons/godot_mujoco/bin/*.so.*
-/demo/addons/godot_mujoco/bin/*.dylib
-/demo/addons/godot_mujoco/bin/*.dll
-/demo/addons/godot_mujoco/bin/*.a
-/demo/addons/godot_mujoco/bin/gmj_core_smoke
-/demo/addons/godot_mujoco/bin/libc++_shared.so
-/demo/addons/godot_mujoco/bin/*.framework/
+# Built + bundled binaries (produced by the CMake build, not source). Each
+# platform stages into its own bin/<platform>/ subfolder.
+/demo/addons/godot_mujoco/bin/*/
+
+# Release packaging output (scripts/package_addon.sh)
+/dist/

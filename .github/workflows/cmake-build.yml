@@ -47,15 +47,15 @@ jobs:
 
       - name: Verify bundled runtime + linkage
         run: |
-          ls -la demo/addons/godot_mujoco/bin/
-          test -f demo/addons/godot_mujoco/bin/libgodot_mujoco.linux.template_debug.x86_64.so
-          test -f "demo/addons/godot_mujoco/bin/libmujoco.so.${MUJOCO_VERSION}"
+          ls -la demo/addons/godot_mujoco/bin/linux-x86_64/
+          test -f demo/addons/godot_mujoco/bin/linux-x86_64/libgodot_mujoco.linux.template_debug.x86_64.so
+          test -f "demo/addons/godot_mujoco/bin/linux-x86_64/libmujoco.so.${MUJOCO_VERSION}"
           grep -q "libmujoco.so.${MUJOCO_VERSION}" demo/addons/godot_mujoco/godot_mujoco.gdextension
           grep -q 'linux.debug.arm64' demo/addons/godot_mujoco/godot_mujoco.gdextension
           grep -A1 '\[dependencies\]' demo/addons/godot_mujoco/godot_mujoco.gdextension | head -20
-          grep -q 'linux.debug.arm64 = { "res://addons/godot_mujoco/bin/libmujoco.so.' demo/addons/godot_mujoco/godot_mujoco.gdextension
+          grep -q 'linux.debug.arm64 = { "res://addons/godot_mujoco/bin/linux-arm64/libmujoco.so.' demo/addons/godot_mujoco/godot_mujoco.gdextension
           grep -q 'reloadable = true' demo/addons/godot_mujoco/godot_mujoco.gdextension
-          objdump -p demo/addons/godot_mujoco/bin/libgodot_mujoco.linux.template_debug.x86_64.so \
+          objdump -p demo/addons/godot_mujoco/bin/linux-x86_64/libgodot_mujoco.linux.template_debug.x86_64.so \
             | tee /tmp/objdump.txt
           grep -q 'RUNPATH .*\$ORIGIN' /tmp/objdump.txt
           grep -q "NEEDED .*libmujoco.so.${MUJOCO_VERSION}" /tmp/objdump.txt
@@ -66,7 +66,7 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build-release -j "$(nproc)"
-          test -f demo/addons/godot_mujoco/bin/libgodot_mujoco.linux.template_release.x86_64.so
+          test -f demo/addons/godot_mujoco/bin/linux-x86_64/libgodot_mujoco.linux.template_release.x86_64.so
 
       - name: Download Godot
         run: |
@@ -141,12 +141,12 @@ jobs:
 
       - name: Verify bundled runtime + linkage
         run: |
-          ls -la demo/addons/godot_mujoco/bin/
-          test -f demo/addons/godot_mujoco/bin/libgodot_mujoco.linux.template_debug.arm64.so
-          test -f "demo/addons/godot_mujoco/bin/libmujoco.so.${MUJOCO_VERSION}"
-          grep -q "linux.debug.arm64 = { \"res://addons/godot_mujoco/bin/libmujoco.so.${MUJOCO_VERSION}\"" \
+          ls -la demo/addons/godot_mujoco/bin/linux-arm64/
+          test -f demo/addons/godot_mujoco/bin/linux-arm64/libgodot_mujoco.linux.template_debug.arm64.so
+          test -f "demo/addons/godot_mujoco/bin/linux-arm64/libmujoco.so.${MUJOCO_VERSION}"
+          grep -q "linux.debug.arm64 = { \"res://addons/godot_mujoco/bin/linux-arm64/libmujoco.so.${MUJOCO_VERSION}\"" \
             demo/addons/godot_mujoco/godot_mujoco.gdextension
-          objdump -p demo/addons/godot_mujoco/bin/libgodot_mujoco.linux.template_debug.arm64.so \
+          objdump -p demo/addons/godot_mujoco/bin/linux-arm64/libgodot_mujoco.linux.template_debug.arm64.so \
             | tee /tmp/objdump.txt
           grep -q 'RUNPATH .*\$ORIGIN' /tmp/objdump.txt
           grep -q "NEEDED .*libmujoco.so.${MUJOCO_VERSION}" /tmp/objdump.txt
@@ -188,15 +188,15 @@ jobs:
 
       - name: Verify bundled runtime
         run: |
-          ls -la demo/addons/godot_mujoco/bin/
-          test -f demo/addons/godot_mujoco/bin/libgodot_mujoco.windows.template_debug.x86_64.dll
-          test -f demo/addons/godot_mujoco/bin/mujoco.dll
+          ls -la demo/addons/godot_mujoco/bin/windows-x86_64/
+          test -f demo/addons/godot_mujoco/bin/windows-x86_64/libgodot_mujoco.windows.template_debug.x86_64.dll
+          test -f demo/addons/godot_mujoco/bin/windows-x86_64/mujoco.dll
 
       - name: Build release variant (export target)
         run: |
           cmake -S . -B build-release -DGODOTCPP_TARGET=template_release
           cmake --build build-release --config Release -j
-          test -f demo/addons/godot_mujoco/bin/libgodot_mujoco.windows.template_release.x86_64.dll
+          test -f demo/addons/godot_mujoco/bin/windows-x86_64/libgodot_mujoco.windows.template_release.x86_64.dll
 
       - name: Download Godot
         run: |
@@ -268,3 +268,55 @@ jobs:
 
       - name: Verify iOS binaries (arm64 iphoneos, not macOS)
         run: bash scripts/verify_ios_binaries.sh
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Resolve pinned versions
+        run: source scripts/pinned_versions.sh && echo "MUJOCO_VERSION=$MUJOCO_VERSION" >> "$GITHUB_ENV" && echo "GODOT_VERSION=$GODOT_VERSION" >> "$GITHUB_ENV"
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ github.job }}-${{ runner.os }}
+          max-size: 1G
+
+      # CMake downloads the official universal2 .dmg, verifies its SHA-256 and
+      # unpacks it with scripts/extract_mujoco_macos.sh (hdiutil).
+      - name: Build GDExtension (macOS universal, debug)
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build -j "$(sysctl -n hw.ncpu)"
+
+      - name: Build release variant (export target)
+        run: |
+          cmake -S . -B build-release -DGODOTCPP_TARGET=template_release \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build-release -j "$(sysctl -n hw.ncpu)"
+
+      - name: Verify macOS binaries (universal, @loader_path linkage)
+        run: bash scripts/verify_macos_binaries.sh
+
+      - name: Download Godot
+        run: |
+          curl -fsSL -o godot.zip \
+            "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q -o godot.zip
+          test -x Godot.app/Contents/MacOS/Godot
+
+      - name: Headless MuJoCo smoke test (macOS)
+        run: |
+          GODOT=Godot.app/Contents/MacOS/Godot
+          "$GODOT" --headless --path demo --import || true
+          "$GODOT" --headless --path demo res://HeadlessTest.tscn 2>&1 | tee smoke.log
+          grep -q "SMOKE TEST: PASS" smoke.log
