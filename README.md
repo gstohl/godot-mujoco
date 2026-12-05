@@ -84,7 +84,7 @@ cmake --build build -j
 
 This will:
 
-1. Download the pinned prebuilt **MuJoCo** release (default `4.0.1`) and verify
+1. Download the pinned prebuilt **MuJoCo** release (default `4.1.0`) and verify
    its SHA-256. All shipped archives (Linux x86_64/aarch64, Windows x86_64) are
    pinned, and so is the macOS universal2 `.dmg`; fetching an unpinned archive
    fails unless `-DGMJ_ALLOW_UNVERIFIED=ON`.
@@ -94,7 +94,7 @@ This will:
    `demo/addons/godot_mujoco/bin/<platform>/` (`linux-x86_64`, `linux-arm64`,
    `windows-x86_64`, `macos-universal`, `android-arm64`, `ios-arm64`):
    - `libgodot_mujoco.<platform>.<target>.<arch>.so|.dylib|.dll`
-   - the MuJoCo runtime (`libmujoco.so.4.0.1`, etc.)
+   - the MuJoCo runtime (`libmujoco.so.4.1.0`, etc.)
 
 For an **exported game** you also need the release variant (the `.gdextension`
 maps release feature tags to `*.template_release.*`):
@@ -109,7 +109,7 @@ cmake --build build-release -j
 
 ### Useful CMake options
 
-- `-DMUJOCO_VERSION=4.0.1` — MuJoCo release to fetch.
+- `-DMUJOCO_VERSION=4.1.0` — MuJoCo release to fetch.
 - `-DGODOT_CPP_TAG=godot-4.5-stable` — godot-cpp tag to build against.
 - `-DGODOTCPP_TARGET=template_debug|template_release` — build variant.
 - `-DGMJ_ADDON_BIN=/path/to/bin` — where to stage the built binaries (a
@@ -417,7 +417,7 @@ ids, so a contact can be tied back to the objects that touch.
 
 ```gdscript
 print(world.get_debug_info())
-# { "mujoco_version": "4.0.1", "time": 1.5, "timestep": 0.01,
+# { "mujoco_version": "4.1.0", "time": 1.5, "timestep": 0.01,
 #   "nq": 1, "nv": 1, "nu": 1, "nbody": 2, "njnt": 1, "nsensor": 2,
 #   "ncon": 0, "energy": { "potential": 24.3, "kinetic": 902.5, "total": 926.8 },
 #   "warnings": {  } }
@@ -659,7 +659,8 @@ GMJ_PACKAGE_PLATFORMS="linux-x86_64" bash scripts/package_addon.sh dev   # -> di
 
 ## Upgrading models to MuJoCo 4.0
 
-The extension now bundles MuJoCo 4.0.1. The `MjWorld` API is unchanged, but
+The extension now bundles MuJoCo 4.1.0 (see [below](#upgrading-models-to-mujoco-41)
+for what 4.1 changed on top of 4.0). The `MjWorld` API is unchanged, but
 MuJoCo 4.0 itself dropped or changed a few MJCF features, so a model that loaded
 under 3.x can fail to load (check `get_last_error()` / the `load_failed` signal)
 or simulate differently:
@@ -681,6 +682,22 @@ migration details, is in the
 [MuJoCo changelog](https://mujoco.readthedocs.io/en/latest/changelog.html). To
 stay on the old engine instead, build with `-DMUJOCO_VERSION=3.12.0` (desktop only); its
 checksums are still pinned.
+
+## Upgrading models to MuJoCo 4.1
+
+Upstream reports that MuJoCo 4.1.0 steps roughly 1.4x faster on CPU on average (SIMD kernels plus
+memory-layout work), with no change to the `MjWorld` API. A few engine changes
+can affect existing models:
+
+| 4.0 feature | Status in 4.1 | What to do |
+| --- | --- | --- |
+| `solmix` on `<geom>` / `<flex>` | Removed | Use the new global `fricmix` / `solmix` options, which control how contact parameters of the two geoms are combined. |
+| Cables | Spring-damper is now pull-only | Slack cables no longer push or drag; re-tune models that relied on the old behaviour (see the changelog for the migration path). |
+| Passive flex contacts with `condim` >= 3 | Now apply lagged Coulomb friction | Set `condim="1"` to restore frictionless behaviour. The 50-contacts-per-geom cap is also gone. |
+| Capsule-box and plane-capsule / plane-cylinder contacts | Bug fixes | Contact points and trajectories can differ slightly from 4.0. |
+
+None of the bundled demo models use the removed attributes. To stay on 4.0,
+build with `-DMUJOCO_VERSION=4.0.1`; its checksums are still pinned.
 
 ## Keeping dependencies up to date
 

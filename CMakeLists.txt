@@ -16,7 +16,7 @@ include(FetchContent)
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
-set(MUJOCO_VERSION "4.0.1" CACHE STRING "MuJoCo release version to fetch")
+set(MUJOCO_VERSION "4.1.0" CACHE STRING "MuJoCo release version to fetch")
 set(GODOT_CPP_TAG "godot-4.5-stable" CACHE STRING "godot-cpp git tag to build against")
 
 # Where the built extension + MuJoCo runtime are staged so the demo project
@@ -77,7 +77,9 @@ if(GMJ_BUILD_MUJOCO_FROM_SOURCE)
     # Source tarball (not the desktop binary archive), pinned per version.
     set(_mj_src_url
         "https://github.com/google-deepmind/mujoco/archive/refs/tags/${MUJOCO_VERSION}.tar.gz")
-    if(MUJOCO_VERSION STREQUAL "4.0.1")
+    if(MUJOCO_VERSION STREQUAL "4.1.0")
+        set(_mj_src_hash "SHA256=9d99e3066fa5901b6cdaf98efd768779b1f6fff18d2f4765ee30f8e2f374b59e")
+    elseif(MUJOCO_VERSION STREQUAL "4.0.1")
         set(_mj_src_hash "SHA256=a1ccbe11674d09c4201067fca4d9954b1e4b0904cccdca991e21428e73d7db43")
     elseif(MUJOCO_VERSION STREQUAL "3.12.0")
         set(_mj_src_hash "SHA256=9faa979982c3e924e8aaff3b16983bba3a1ab19c81f4f73178ae9c2ea25e467d")
@@ -152,7 +154,15 @@ else()
     endif()
 
     # Pinned SHA-256 checksums per (version, asset) for supply-chain integrity.
-    if(MUJOCO_VERSION STREQUAL "4.0.1")
+    if(MUJOCO_VERSION STREQUAL "4.1.0")
+        if(_mj_asset MATCHES "linux-x86_64")
+            set(_mj_hash "SHA256=37ccefc17bbd880239337c1a51622140b19287769130acb619ceccf921eae8a7")
+        elseif(_mj_asset MATCHES "linux-aarch64")
+            set(_mj_hash "SHA256=622b605b48805efc24ddc536d5e4bddcd555840290823f96e0ae5070c213b2af")
+        elseif(_mj_asset MATCHES "windows-x86_64")
+            set(_mj_hash "SHA256=1c5c6ec5da048e242082ea794e92fc52fe4bb0e90f4cf474407b233edc52e748")
+        endif()
+    elseif(MUJOCO_VERSION STREQUAL "4.0.1")
         if(_mj_asset MATCHES "linux-x86_64")
             set(_mj_hash "SHA256=8df1308b2900a4ed6c18717ebbc9d66d53ab3fe7a4da860a7d5b21f94607299d")
         elseif(_mj_asset MATCHES "linux-aarch64")
