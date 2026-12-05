@@ -301,6 +301,7 @@ void MjWorld::free_model() {
 	last_error = "";
 	last_vfs_files = 0;
 	time_accumulator = 0.0;
+	debug_fail_pending = false;
 }
 
 bool MjWorld::fail_load(const String &msg) {
@@ -468,7 +469,14 @@ bool MjWorld::step(int n) {
 	}
 	mjModel *m = model;
 	mjData *d = data;
+	const bool inject_fault = debug_fail_pending;
+	debug_fail_pending = false;
 	if (!gmj_guarded([&]() {
+		    if (inject_fault) {
+			    // Raised through MuJoCo's own error function, so it takes
+			    // exactly the path a real engine error takes.
+			    mju_error("fatal error injected by debug_fail_next_step()");
+		    }
 		    for (int i = 0; i < n; ++i) {
 			    mj_step(m, d);
 		    }
@@ -519,6 +527,10 @@ int MjWorld::advance(double delta) {
 		return -1;
 	}
 	return steps;
+}
+
+void MjWorld::debug_fail_next_step() {
+	debug_fail_pending = true;
 }
 
 void MjWorld::forward() {
@@ -1363,6 +1375,7 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("reset"), &MjWorld::reset);
 	ClassDB::bind_method(D_METHOD("step", "n"), &MjWorld::step, DEFVAL(1));
 	ClassDB::bind_method(D_METHOD("advance", "delta"), &MjWorld::advance);
+	ClassDB::bind_method(D_METHOD("debug_fail_next_step"), &MjWorld::debug_fail_next_step);
 	ClassDB::bind_method(D_METHOD("forward"), &MjWorld::forward);
 
 	ClassDB::bind_method(D_METHOD("get_nq"), &MjWorld::get_nq);

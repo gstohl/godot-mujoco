@@ -203,12 +203,14 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
 > range. Setters return `false`, set `last_error`, and `push_error` on failure.
 > `free_model()` clears `last_error`.
 >
-> MuJoCo's fatal errors (for example running out of its memory arena, fixed by
-> raising `<size memory="..."/>`) do not terminate the editor or game. The
+> MuJoCo's fatal errors (engine errors it cannot continue from, such as its
+> internal stack running out of memory or an unsupported combination of
+> options) do not terminate the editor or game. The
 > failing `step()` / `advance()` returns `false` / `-1`, `last_error` holds
 > MuJoCo's message and `simulation_error(error)` is emitted. The interrupted
 > call leaves the state half-updated, so the simulation is reset to the model's
-> initial state, and `auto_step` turns itself off.
+> initial state, and `auto_step` turns itself off. `debug_fail_next_step()`
+> raises one on demand so you can test your handling.
 >
 > MuJoCo is Z-up; Godot is Y-up. Kinematics queries return raw MuJoCo world-frame
 > values — remap axes in your scene as needed. `mj_step` evaluates sensors before
