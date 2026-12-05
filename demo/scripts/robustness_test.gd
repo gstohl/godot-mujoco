@@ -43,12 +43,16 @@ func _test_fatal_error() -> void:
 	var w := MjWorld.new()
 	add_child(w)
 	w.simulation_error.connect(_on_simulation_error)
-	_check("fatal: model loads", w.load_model("res://models/arena_overflow.xml"), w.get_last_error())
+	_check("fatal: model loads", w.load_model("res://models/pendulum.xml"), w.get_last_error())
+	_check("fatal: steps before the error", w.step(10) and w.get_time() > 0.0)
 
-	# The boxes pile up and exhaust MuJoCo's memory arena partway through.
-	var stepped := w.step(2000)
+	# Which engine conditions are fatal depends on the model and the MuJoCo
+	# version, so raise one on demand: debug_fail_next_step() calls MuJoCo's
+	# own mju_error inside the next step.
+	w.debug_fail_next_step()
+	var stepped := w.step(10)
 	_check("fatal: step returns false", not stepped)
-	_check("fatal: last_error names the cause", w.get_last_error().contains("mj_stackAlloc"), w.get_last_error())
+	_check("fatal: last_error names the cause", w.get_last_error().contains("debug_fail_next_step"), w.get_last_error())
 	_check("fatal: simulation_error emitted once", _sim_errors.size() == 1 and _sim_errors[0] == w.get_last_error())
 	# The interrupted step leaves the state undefined, so it is reset.
 	_check("fatal: world still ready, state reset", w.is_ready() and w.get_time() == 0.0, "t=%f" % w.get_time())
@@ -134,10 +138,10 @@ func _test_auto_step() -> void:
 	# again on every tick.
 	var doomed := MjWorld.new()
 	add_child(doomed)
-	doomed.load_model("res://models/arena_overflow.xml")
+	doomed.load_model("res://models/pendulum.xml")
 	doomed.simulation_error.connect(_on_simulation_error)
-	doomed.steps_per_tick = 100
 	doomed.auto_step = true
+	doomed.debug_fail_next_step()
 	_sim_errors.clear()
 
 	var tick := 1.0 / Engine.physics_ticks_per_second

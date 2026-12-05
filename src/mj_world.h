@@ -74,6 +74,7 @@ class MjWorld : public Node3D {
 	double time_scale = 1.0;
 	int max_steps_per_tick = 256;
 	double time_accumulator = 0.0; // real time owed to the simulation, in seconds
+	bool debug_fail_pending = false;
 
 	// Builds a model+data from an in-memory MJCF buffer via MuJoCo's VFS and,
 	// on success, swaps it in (leaving any existing model intact on failure).
@@ -148,6 +149,10 @@ public:
 	// the next call. Runs at most `max_steps_per_tick` steps and drops the
 	// backlog beyond that. Returns the number of steps taken, or -1 on error.
 	int advance(double delta);
+	// Makes the next step() / advance() / auto-step that runs at least one
+	// step raise a MuJoCo fatal error, to exercise `simulation_error` handling
+	// on demand. Real fatal errors depend on the model and MuJoCo version.
+	void debug_fail_next_step();
 	void forward();
 
 	// Model dimensions. -1 when not ready.
