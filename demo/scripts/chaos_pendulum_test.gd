@@ -61,10 +61,41 @@ func _ready() -> void:
 
 	# A 1e-5 rad perturbation growing past 0.5 rad is the chaotic signature.
 	var passed: bool = a.get_nq() == 2 and a.get_nbody() == 3 \
-		and diverged_time > 0.0 and max_div > 1.0
+		and diverged_time > 0.0 and max_div > 1.0 and _growing_chain_ok()
 	if passed:
 		print("CHAOS TEST: PASS")
 		get_tree().quit(0)
 	else:
 		print("CHAOS TEST: FAIL")
 		get_tree().quit(1)
+
+# The visual demo grows its chain one link at a time (pendulum_chain.gd). A
+# grown chain must keep the state of the links it already had, and the new link
+# must start in line with the last one, so nothing jumps.
+func _growing_chain_ok() -> bool:
+	var w := MjWorld.new()
+	add_child(w)
+	if not PendulumChain.load_chain(w, 2):
+		push_error("chain load failed: " + w.get_last_error())
+		return false
+	w.set_qpos(PackedFloat64Array([3.1, 0.2]))
+	w.step(300)
+	var ok := true
+	for links in range(3, PendulumChain.MAX_LINKS + 1):
+		var q_before := w.get_qpos()
+		var v_before := w.get_qvel()
+		var last_before := w.body_world_transform(links - 1).origin
+		if not PendulumChain.load_chain(w, links, true):
+			push_error("chain grow failed: " + w.get_last_error())
+			return false
+		var q := w.get_qpos()
+		var v := w.get_qvel()
+		ok = ok and w.get_nq() == links and w.get_nbody() == links + 1
+		for i in range(links - 1):
+			ok = ok and q[i] == q_before[i] and v[i] == v_before[i]
+		ok = ok and q[links - 1] == 0.0 and v[links - 1] == 0.0
+		ok = ok and w.body_world_transform(links - 1).origin.distance_to(last_before) < 1e-3
+		w.step(300)
+		ok = ok and not w.has_warnings()
+	print("growing chain: 2 -> %d links, state carried over: %s" % [PendulumChain.MAX_LINKS, str(ok)])
+	return ok
