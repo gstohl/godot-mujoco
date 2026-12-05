@@ -18,15 +18,15 @@ ios.debug.arm64 = "res://addons/godot_mujoco/bin/ios-arm64/libgodot_mujoco.ios.t
 ios.release.arm64 = "res://addons/godot_mujoco/bin/ios-arm64/libgodot_mujoco.ios.template_release.arm64.dylib"
 
 [dependencies]
-linux.debug.x86_64 = { "res://addons/godot_mujoco/bin/linux-x86_64/libmujoco.so.4.0.1" : "" }
-linux.release.x86_64 = { "res://addons/godot_mujoco/bin/linux-x86_64/libmujoco.so.4.0.1" : "" }
-linux.debug.arm64 = { "res://addons/godot_mujoco/bin/linux-arm64/libmujoco.so.4.0.1" : "" }
-linux.release.arm64 = { "res://addons/godot_mujoco/bin/linux-arm64/libmujoco.so.4.0.1" : "" }
-macos.debug = { "res://addons/godot_mujoco/bin/macos-universal/libmujoco.4.0.1.dylib" : "" }
-macos.release = { "res://addons/godot_mujoco/bin/macos-universal/libmujoco.4.0.1.dylib" : "" }
+linux.debug.x86_64 = { "res://addons/godot_mujoco/bin/linux-x86_64/libmujoco.so.4.1.0" : "" }
+linux.release.x86_64 = { "res://addons/godot_mujoco/bin/linux-x86_64/libmujoco.so.4.1.0" : "" }
+linux.debug.arm64 = { "res://addons/godot_mujoco/bin/linux-arm64/libmujoco.so.4.1.0" : "" }
+linux.release.arm64 = { "res://addons/godot_mujoco/bin/linux-arm64/libmujoco.so.4.1.0" : "" }
+macos.debug = { "res://addons/godot_mujoco/bin/macos-universal/libmujoco.4.1.0.dylib" : "" }
+macos.release = { "res://addons/godot_mujoco/bin/macos-universal/libmujoco.4.1.0.dylib" : "" }
 windows.debug.x86_64 = { "res://addons/godot_mujoco/bin/windows-x86_64/mujoco.dll" : "" }
 windows.release.x86_64 = { "res://addons/godot_mujoco/bin/windows-x86_64/mujoco.dll" : "" }
 android.debug.arm64 = { "res://addons/godot_mujoco/bin/android-arm64/libmujoco.so" : "", "res://addons/godot_mujoco/bin/android-arm64/libc++_shared.so" : "" }
 android.release.arm64 = { "res://addons/godot_mujoco/bin/android-arm64/libmujoco.so" : "", "res://addons/godot_mujoco/bin/android-arm64/libc++_shared.so" : "" }
-ios.debug.arm64 = { "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.dylib" : "", "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.4.0.1.dylib" : "" }
-ios.release.arm64 = { "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.dylib" : "", "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.4.0.1.dylib" : "" }
+ios.debug.arm64 = { "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.dylib" : "", "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.4.1.0.dylib" : "" }
+ios.release.arm64 = { "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.dylib" : "", "res://addons/godot_mujoco/bin/ios-arm64/libmujoco.4.1.0.dylib" : "" }
