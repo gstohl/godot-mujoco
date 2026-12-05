@@ -979,10 +979,11 @@ bool MjWorld::set_mocap_position(int body_index, const Vector3 &position) {
 	if (slot < 0) {
 		return false;
 	}
+	const Vector3 mj = gmj::to_mujoco(position, y_up);
 	mjtNum *p = data->mocap_pos + (3 * slot);
-	p[0] = (mjtNum)position.x;
-	p[1] = (mjtNum)position.y;
-	p[2] = (mjtNum)position.z;
+	p[0] = (mjtNum)mj.x;
+	p[1] = (mjtNum)mj.y;
+	p[2] = (mjtNum)mj.z;
 	return true;
 }
 
@@ -991,8 +992,7 @@ Vector3 MjWorld::get_mocap_position(int body_index) const {
 	if (slot < 0) {
 		return Vector3();
 	}
-	const mjtNum *p = data->mocap_pos + (3 * slot);
-	return Vector3((float)p[0], (float)p[1], (float)p[2]);
+	return gmj::vec(data->mocap_pos + (3 * slot), y_up);
 }
 
 bool MjWorld::set_mocap_quaternion(int body_index, const Quaternion &quaternion) {
@@ -1002,7 +1002,10 @@ bool MjWorld::set_mocap_quaternion(int body_index, const Quaternion &quaternion)
 	}
 	// MuJoCo expects a unit quaternion; normalize in double precision and
 	// refuse a degenerate one rather than writing NaNs into the solver.
-	const double x = quaternion.x, y = quaternion.y, z = quaternion.z, w = quaternion.w;
+	// With y_up the rotation axis comes in Godot's frame: (x, y, z) -> (x, -z, y).
+	const double x = quaternion.x, w = quaternion.w;
+	const double y = y_up ? -(double)quaternion.z : (double)quaternion.y;
+	const double z = y_up ? (double)quaternion.y : (double)quaternion.z;
 	const double len = Math::sqrt(x * x + y * y + z * z + w * w);
 	if (!Math::is_finite(len) || len < 1e-9) {
 		return fail_call("set_mocap_quaternion", "quaternion has zero or non-finite length");
@@ -1021,8 +1024,7 @@ Quaternion MjWorld::get_mocap_quaternion(int body_index) const {
 	if (slot < 0) {
 		return Quaternion();
 	}
-	const mjtNum *q = data->mocap_quat + (4 * slot);
-	return Quaternion((float)q[1], (float)q[2], (float)q[3], (float)q[0]);
+	return gmj::quat(data->mocap_quat + (4 * slot), y_up);
 }
 
 bool MjWorld::set_mocap_transform(int body_index, const Transform3D &transform) {
@@ -1049,13 +1051,16 @@ Dictionary MjWorld::raycast(const Vector3 &origin, const Vector3 &direction, dou
 	if (!is_ready()) {
 		return out;
 	}
-	const double dx = direction.x, dy = direction.y, dz = direction.z;
+	// mj_ray works in MuJoCo's frame; convert on the way in and out.
+	const Vector3 mj_origin = gmj::to_mujoco(origin, y_up);
+	const Vector3 mj_direction = gmj::to_mujoco(direction, y_up);
+	const double dx = mj_direction.x, dy = mj_direction.y, dz = mj_direction.z;
 	const double len = Math::sqrt(dx * dx + dy * dy + dz * dz);
 	if (!Math::is_finite(len) || len < 1e-12 || !origin.is_finite()) {
 		return out;
 	}
 	// A unit direction makes mj_ray's return value a distance in meters.
-	const mjtNum pnt[3] = {(mjtNum)origin.x, (mjtNum)origin.y, (mjtNum)origin.z};
+	const mjtNum pnt[3] = {(mjtNum)mj_origin.x, (mjtNum)mj_origin.y, (mjtNum)mj_origin.z};
 	const mjtNum vec[3] = {(mjtNum)(dx / len), (mjtNum)(dy / len), (mjtNum)(dz / len)};
 
 	mjtByte groups[mjNGROUP] = {0};
@@ -1084,9 +1089,9 @@ Dictionary MjWorld::raycast(const Vector3 &origin, const Vector3 &direction, dou
 	}
 	const char *name = mj_id2name(model, mjOBJ_GEOM, geomid);
 	out["distance"] = (double)dist;
-	out["position"] = Vector3((float)(pnt[0] + dist * vec[0]), (float)(pnt[1] + dist * vec[1]),
-	                          (float)(pnt[2] + dist * vec[2]));
-	out["normal"] = Vector3((float)normal[0], (float)normal[1], (float)normal[2]);
+	const mjtNum hit[3] = {pnt[0] + dist * vec[0], pnt[1] + dist * vec[1], pnt[2] + dist * vec[2]};
+	out["position"] = gmj::vec(hit, y_up);
+	out["normal"] = gmj::vec(normal, y_up);
 	out["geom_id"] = geomid;
 	out["geom_name"] = name != nullptr ? String::utf8(name) : String();
 	out["body_id"] = model->geom_bodyid[geomid];

@@ -327,12 +327,12 @@ world.set_xfrc_applied(body, Vector3(0, 20, 0))     # 20 N upward
 ```
 
 With `y_up` on, every `Vector3`, `Quaternion` and `Transform3D` that crosses
-the API is in Godot's frame: body / geom / site poses, contacts, center of
-mass, joint anchors and axes, mesh arrays, and the `Vector3` forms of
-`xfrc_applied`. The mapping is `(x, y, z) → (x, z, −y)` applied as a full
+the API is in Godot's frame: body / geom / site poses, mocap poses, rays and
+their hits, contacts, center of mass, joint anchors and axes, mesh arrays, and
+the `Vector3` forms of `xfrc_applied`. The mapping is `(x, y, z) → (x, z, −y)` applied as a full
 change of coordinates, so an identity pose stays an identity and a body's local
 +Z (MuJoCo "up") becomes its local +Y. Raw arrays (`qpos`, `qvel`,
-`sensordata`, the `*_array` forms of `xfrc_applied`) and `geom_size` /
+`sensordata`, saved states and keyframes, the `*_array` forms of `xfrc_applied`) and `geom_size` /
 `site_size` are never converted. `y_up` is off by default, so existing
 projects keep the raw MuJoCo frame.
 
@@ -387,7 +387,7 @@ world.set_mocap_transform(target, Transform3D(Basis(), Vector3(0.4, 0.0, 0.8)))
 ```
 
 These calls take the **body index** and raw MuJoCo world-frame (Z-up) values,
-like the kinematics queries. The new pose takes effect on the next `step()` or
+like the kinematics queries, or Godot Y-up values when `y_up` is on. The new pose takes effect on the next `step()` or
 `forward()`. Quaternions are normalized for you; setters return `false` for a
 body that is not a mocap body.
 
@@ -408,7 +408,9 @@ Optional arguments, in order: `max_distance` (`0` = unlimited),
 `exclude_body` (a body index to ignore, e.g. the body the ray starts from) and
 `geom_groups` (a `PackedInt32Array` of geom groups 0–5 to test; empty = all).
 The ray uses the geom poses from the last `step()` / `forward()`, in the raw
-MuJoCo world frame. `direction` does not need to be normalized.
+MuJoCo world frame, or in Godot's Y-up frame when `y_up` is on (origin,
+direction, hit position and normal). `direction` does not need to be
+normalized.
 
 Entries of `get_contacts()` also carry `geom1`, `geom2`, `body1` and `body2`
 ids, so a contact can be tied back to the objects that touch.
