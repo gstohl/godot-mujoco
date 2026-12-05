@@ -1,0 +1,16 @@
+<mujoco model="robust_scan">
+  <!--
+    Exercises the MJCF asset scan. References inside comments must be ignored:
+    <include file="../shared/unused.xml"/>
+    <mesh name="ghost" file="unused.obj"/>
+  -->
+  <!-- Spaces around "=", single quotes, and parent-directory paths are all valid XML/MJCF. -->
+  <compiler meshdir = "../shared/meshes"/>
+  <asset>
+    <mesh name = "tetra" file = "tetra.obj"/>
+  </asset>
+  <worldbody>
+    <geom type="plane" size="2 2 0.1"/>
+    <include file = '../shared/part.xml'/>
+  </worldbody>
+</mujoco>

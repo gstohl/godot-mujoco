@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="${GMJ_ADDON_BIN:-$ROOT/demo/addons/godot_mujoco/bin}"
+BIN="${GMJ_ADDON_BIN:-$ROOT/demo/addons/godot_mujoco/bin}/android-arm64"
 
 echo "== staged files =="
 ls -la "$BIN"

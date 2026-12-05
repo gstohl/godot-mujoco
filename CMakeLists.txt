@@ -1,4 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
+
+# macOS desktop builds are universal (arm64 + x86_64) by default, matching the
+# official universal2 MuJoCo runtime and the single `macos-universal` entry in
+# the addon manifest. Must be set before project(). Cross builds (iOS via
+# CMAKE_SYSTEM_NAME, Android via a toolchain file) are left alone.
+if(CMAKE_HOST_APPLE AND NOT CMAKE_SYSTEM_NAME AND NOT CMAKE_TOOLCHAIN_FILE
+        AND NOT DEFINED CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "macOS architectures")
+endif()
+
 project(godot_mujoco_gdextension LANGUAGES C CXX)
 
 include(FetchContent)
@@ -11,8 +21,26 @@ set(GODOT_CPP_TAG "godot-4.5-stable" CACHE STRING "godot-cpp git tag to build ag
 
 # Where the built extension + MuJoCo runtime are staged so the demo project
 # (and any exported game) can load them with zero manual steps.
+# Each platform gets its own subfolder (bin/linux-x86_64, bin/macos-universal,
+# ...) because the MuJoCo runtime has the same file name on several of them, and
+# a release zip carries every platform side by side.
 set(GMJ_ADDON_BIN "${CMAKE_CURRENT_SOURCE_DIR}/demo/addons/godot_mujoco/bin"
-    CACHE PATH "Directory that receives the extension and bundled MuJoCo runtime")
+    CACHE PATH "Directory that receives the per-platform binary subfolders")
+
+if(ANDROID)
+    set(GMJ_PLATFORM_DIR "android-arm64")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(GMJ_PLATFORM_DIR "ios-arm64")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(GMJ_PLATFORM_DIR "macos-universal")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    set(GMJ_PLATFORM_DIR "windows-x86_64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    set(GMJ_PLATFORM_DIR "linux-arm64")
+else()
+    set(GMJ_PLATFORM_DIR "linux-x86_64")
+endif()
+set(GMJ_STAGE_DIR "${GMJ_ADDON_BIN}/${GMJ_PLATFORM_DIR}")
 
 # Desktop uses official prebuilts. Android / iOS have none, so those toolchains
 # always compile the simulation core from source (no OpenGL / GLFW / simulate).
@@ -119,10 +147,10 @@ else()
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         set(_mj_asset "mujoco-${MUJOCO_VERSION}-windows-x86_64.zip")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        # The macOS release ships as a .dmg which CMake cannot extract. Point the
-        # build at an already-extracted MuJoCo (the folder containing include/ and
-        # lib/) via -DGMJ_MUJOCO_ROOT=/path/to/mujoco-<ver>; see README "Platforms".
-        set(_mj_asset "")
+        # The macOS release is a universal2 .dmg holding mujoco.framework. CMake
+        # cannot extract a .dmg, so it is downloaded (checksum-verified) and
+        # unpacked by scripts/extract_mujoco_macos.sh further down.
+        set(_mj_asset "mujoco-${MUJOCO_VERSION}-macos-universal2.dmg")
     endif()
 
     # Pinned SHA-256 checksums per (version, asset) for supply-chain integrity.
@@ -133,6 +161,8 @@ else()
             set(_mj_hash "SHA256=622b605b48805efc24ddc536d5e4bddcd555840290823f96e0ae5070c213b2af")
         elseif(_mj_asset MATCHES "windows-x86_64")
             set(_mj_hash "SHA256=1c5c6ec5da048e242082ea794e92fc52fe4bb0e90f4cf474407b233edc52e748")
+        elseif(_mj_asset MATCHES "macos-universal2")
+            set(_mj_hash "SHA256=d32ee72dbb63a9a3e40947fabe89d8f16f19c8709c8a7e18ad43797b0ce4e699")
         endif()
     elseif(MUJOCO_VERSION STREQUAL "4.0.1")
         if(_mj_asset MATCHES "linux-x86_64")
@@ -141,6 +171,8 @@ else()
             set(_mj_hash "SHA256=e16dc0ed24d31279bce674bd03b9f8ef75f209d1189befe67b7c3b366978a6b3")
         elseif(_mj_asset MATCHES "windows-x86_64")
             set(_mj_hash "SHA256=abe3104a2ae0ca18a4b50fa1e79aaf57699496c7ee78ec7214104a0d1593fc75")
+        elseif(_mj_asset MATCHES "macos-universal2")
+            set(_mj_hash "SHA256=2616bb30cf48e5603e09f42ef7898e1302c2f99cdaaea650714f0fcfa3b57722")
         endif()
     elseif(MUJOCO_VERSION STREQUAL "3.12.0")
         if(_mj_asset MATCHES "linux-x86_64")
@@ -149,11 +181,13 @@ else()
             set(_mj_hash "SHA256=08fd5627a2ef7d5a42580c40e014ab2c1a644f082010c584ca361a3ed8cad838")
         elseif(_mj_asset MATCHES "windows-x86_64")
             set(_mj_hash "SHA256=ffe071c2747dd9513a1c59e7d2428bb678d887f9edec9eb9674b4288a248a8e9")
+        elseif(_mj_asset MATCHES "macos-universal2")
+            set(_mj_hash "SHA256=8410882d724c3637b935dc0482b0de90efed44b17bbcfcb4a165ee46285a4865")
         endif()
     endif()
 
-    # Allow pointing at a pre-extracted MuJoCo (required on macOS; also a general
-    # offline / custom-version escape hatch).
+    # Allow pointing at a pre-extracted MuJoCo (an offline / custom-version
+    # escape hatch).
     if(DEFINED GMJ_MUJOCO_ROOT AND NOT GMJ_MUJOCO_ROOT STREQUAL "")
         set(mujoco_SOURCE_DIR "${GMJ_MUJOCO_ROOT}")
     elseif(_mj_asset STREQUAL "")
@@ -166,17 +200,48 @@ else()
             message(FATAL_ERROR "No pinned checksum for '${_mj_asset}'. Add its SHA-256 to CMakeLists.txt, "
                 "or pass -DGMJ_ALLOW_UNVERIFIED=ON to fetch it unverified.")
         endif()
-        if(DEFINED _mj_hash)
-            FetchContent_Declare(mujoco URL "${_mj_base}/${_mj_asset}" URL_HASH "${_mj_hash}"
-                DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            # Download the .dmg, then mount it and lay the framework out as
+            # include/mujoco + lib/libmujoco.<ver>.dylib (see the script).
+            set(_mj_dmg "${CMAKE_BINARY_DIR}/_deps/${_mj_asset}")
+            set(mujoco_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/mujoco-macos-${MUJOCO_VERSION}")
+            if(NOT EXISTS "${mujoco_SOURCE_DIR}/lib/libmujoco.${MUJOCO_VERSION}.dylib")
+                if(DEFINED _mj_hash)
+                    string(REPLACE "SHA256=" "" _mj_sha "${_mj_hash}")
+                    file(DOWNLOAD "${_mj_base}/${_mj_asset}" "${_mj_dmg}"
+                        EXPECTED_HASH SHA256=${_mj_sha} STATUS _mj_dl_status)
+                else()
+                    file(DOWNLOAD "${_mj_base}/${_mj_asset}" "${_mj_dmg}" STATUS _mj_dl_status)
+                endif()
+                list(GET _mj_dl_status 0 _mj_dl_code)
+                if(NOT _mj_dl_code EQUAL 0)
+                    message(FATAL_ERROR "Downloading ${_mj_asset} failed: ${_mj_dl_status}")
+                endif()
+                execute_process(
+                    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/extract_mujoco_macos.sh"
+                        "${_mj_dmg}" "${mujoco_SOURCE_DIR}" "${MUJOCO_VERSION}"
+                    RESULT_VARIABLE _mj_extract_rc)
+                if(NOT _mj_extract_rc EQUAL 0)
+                    message(FATAL_ERROR "Could not extract ${_mj_asset} "
+                        "(scripts/extract_mujoco_macos.sh exited ${_mj_extract_rc}).")
+                endif()
+            endif()
         else()
-            FetchContent_Declare(mujoco URL "${_mj_base}/${_mj_asset}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+            if(DEFINED _mj_hash)
+                FetchContent_Declare(mujoco URL "${_mj_base}/${_mj_asset}" URL_HASH "${_mj_hash}"
+                    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+            else()
+                FetchContent_Declare(mujoco URL "${_mj_base}/${_mj_asset}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+            endif()
+            FetchContent_MakeAvailable(mujoco)
         endif()
-        FetchContent_MakeAvailable(mujoco)
     endif()
 
     set(MUJOCO_INCLUDE_DIR "${mujoco_SOURCE_DIR}/include")
-    find_library(MUJOCO_LINK_LIB mujoco PATHS "${mujoco_SOURCE_DIR}/lib" NO_DEFAULT_PATH)
+    # The extracted macOS runtime only has the versioned dylib (no linker-name
+    # symlink), so accept that file name as well.
+    find_library(MUJOCO_LINK_LIB NAMES mujoco "libmujoco.${MUJOCO_VERSION}.dylib"
+        PATHS "${mujoco_SOURCE_DIR}/lib" NO_DEFAULT_PATH)
 
     if(NOT MUJOCO_LINK_LIB)
         message(FATAL_ERROR "Could not locate MuJoCo library under ${mujoco_SOURCE_DIR}/lib")
@@ -205,7 +270,10 @@ FetchContent_MakeAvailable(godot-cpp)
 # ---------------------------------------------------------------------------
 add_library(godot_mujoco SHARED
     src/register_types.cpp
-    src/mj_world.cpp)
+    src/mj_error.cpp
+    src/mj_world.cpp
+    src/mj_world_model.cpp
+    src/mj_visual.cpp)
 
 target_link_libraries(godot_mujoco PRIVATE godot-cpp "${MUJOCO_LINK_LIB}")
 target_include_directories(godot_mujoco PRIVATE "${MUJOCO_INCLUDE_DIR}")
@@ -252,29 +320,29 @@ if(GMJ_BUILD_CORE_SMOKE OR GMJ_MOBILE)
 endif()
 
 # ---------------------------------------------------------------------------
-# Stage the extension + MuJoCo runtime into the demo addon bin folder
+# Stage the extension + MuJoCo runtime into the addon bin/<platform> folder
 # ---------------------------------------------------------------------------
 add_custom_command(TARGET godot_mujoco POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${GMJ_ADDON_BIN}"
-    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:godot_mujoco>" "${GMJ_ADDON_BIN}/"
-    COMMENT "Staging godot_mujoco extension into ${GMJ_ADDON_BIN}")
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${GMJ_STAGE_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:godot_mujoco>" "${GMJ_STAGE_DIR}/"
+    COMMENT "Staging godot_mujoco extension into ${GMJ_STAGE_DIR}")
 
 if(GMJ_MUJOCO_FROM_SOURCE_TARGET)
     add_custom_command(TARGET godot_mujoco POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:mujoco>"
-            "${GMJ_ADDON_BIN}/$<TARGET_FILE_NAME:mujoco>"
+            "${GMJ_STAGE_DIR}/$<TARGET_FILE_NAME:mujoco>"
         COMMENT "Bundling MuJoCo runtime from source")
     # Also drop the unversioned linker name so the .gdextension dependency path
     # stays stable across patch versions when the SONAME file is a symlink.
     add_custom_command(TARGET godot_mujoco POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:mujoco>"
-            "${GMJ_ADDON_BIN}/$<TARGET_LINKER_FILE_NAME:mujoco>"
+            "${GMJ_STAGE_DIR}/$<TARGET_LINKER_FILE_NAME:mujoco>"
         COMMENT "Bundling MuJoCo linker-name copy")
     if(TARGET gmj_core_smoke)
         add_custom_command(TARGET gmj_core_smoke POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${GMJ_ADDON_BIN}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${GMJ_STAGE_DIR}"
             COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:gmj_core_smoke>"
-                "${GMJ_ADDON_BIN}/"
+                "${GMJ_STAGE_DIR}/"
             COMMENT "Staging gmj_core_smoke")
     endif()
     if(ANDROID AND DEFINED CMAKE_ANDROID_NDK)
@@ -288,7 +356,7 @@ if(GMJ_MUJOCO_FROM_SOURCE_TARGET)
         endif()
         if(EXISTS "${_gmj_libcxx}")
             add_custom_command(TARGET godot_mujoco POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy "${_gmj_libcxx}" "${GMJ_ADDON_BIN}/libc++_shared.so"
+                COMMAND ${CMAKE_COMMAND} -E copy "${_gmj_libcxx}" "${GMJ_STAGE_DIR}/libc++_shared.so"
                 COMMENT "Bundling NDK libc++_shared.so")
         endif()
     endif()
@@ -300,7 +368,23 @@ else()
         "${mujoco_SOURCE_DIR}/lib/*.dll")
     foreach(_rt IN LISTS MUJOCO_RUNTIME_FILES)
         add_custom_command(TARGET godot_mujoco POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy "${_rt}" "${GMJ_ADDON_BIN}/"
+            COMMAND ${CMAKE_COMMAND} -E copy "${_rt}" "${GMJ_STAGE_DIR}/"
             COMMENT "Bundling MuJoCo runtime: ${_rt}")
     endforeach()
 endif()
+
+# Stage MuJoCo's license texts next to the runtime they cover, so a packaged
+# addon (scripts/package_addon.sh) can ship them with the binaries.
+if(GMJ_MUJOCO_FROM_SOURCE_TARGET)
+    set(_gmj_mj_docs_dir "${mujoco_src_SOURCE_DIR}")
+else()
+    set(_gmj_mj_docs_dir "${mujoco_SOURCE_DIR}")
+endif()
+foreach(_doc LICENSE THIRD_PARTY_NOTICES)
+    if(EXISTS "${_gmj_mj_docs_dir}/${_doc}")
+        add_custom_command(TARGET godot_mujoco POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy "${_gmj_mj_docs_dir}/${_doc}"
+                "${GMJ_STAGE_DIR}/MUJOCO_${_doc}.txt"
+            COMMENT "Staging MuJoCo ${_doc}")
+    endif()
+endforeach()

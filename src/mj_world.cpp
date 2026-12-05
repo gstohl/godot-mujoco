@@ -1,8 +1,12 @@
 #include "mj_world.h"
 
+#include "mj_error.h"
+#include "mj_frame.h"
+
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/xml_parser.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/templates/local_vector.hpp>
@@ -11,8 +15,10 @@
 
 #include <mujoco/mujoco.h>
 
+#include <cmath>
 #include <cstring>
 #include <type_traits>
+#include <vector>
 
 using namespace godot;
 
@@ -53,13 +59,6 @@ static String gmj_norm_rel(const String &p) {
 	return p.replace("\\", "/").strip_edges();
 }
 
-static bool gmj_is_safe_rel(const String &rel) {
-	if (rel.is_empty()) {
-		return false;
-	}
-	return !rel.contains("..");
-}
-
 static bool gmj_should_skip_dir(const String &fn) {
 	return fn.begins_with(".") || fn == "addons";
 }
@@ -67,41 +66,6 @@ static bool gmj_should_skip_dir(const String &fn) {
 static bool gmj_should_skip_file(const String &fn) {
 	return fn.ends_with(".import") || fn.ends_with(".uid") || fn.ends_with(".so") || fn.ends_with(".dll") ||
 	       fn.ends_with(".dylib") || fn.ends_with(".a") || fn.ends_with(".exe") || fn.ends_with(".lib");
-}
-
-static bool gmj_looks_like_mjcf(const String &path, const PackedByteArray &bytes) {
-	const String ext = path.get_extension().to_lower();
-	if (ext == "xml" || ext == "mjcf") {
-		return true;
-	}
-	if (bytes.size() > 0 && bytes[0] == '<') {
-		return true;
-	}
-	return false;
-}
-
-static void gmj_find_quoted_attrs(const String &xml, const String &attr, PackedStringArray &out) {
-	const String needles[2] = {attr + String("=\""), attr + String("='")};
-	const String closers[2] = {String("\""), String("'")};
-	for (int n = 0; n < 2; ++n) {
-		int from = 0;
-		while (true) {
-			const int i = xml.find(needles[n], from);
-			if (i < 0) {
-				break;
-			}
-			const int start = i + needles[n].length();
-			const int end = xml.find(closers[n], start);
-			if (end < 0) {
-				break;
-			}
-			const String val = gmj_norm_rel(xml.substr(start, end - start));
-			if (!val.is_empty()) {
-				out.push_back(val);
-			}
-			from = end + 1;
-		}
-	}
 }
 
 static bool gmj_vfs_add(mjVFS *vfs, const String &key, const PackedByteArray &bytes, int &added) {
@@ -138,104 +102,184 @@ static void gmj_add_dir_to_vfs(mjVFS *vfs, const String &dir, const String &rel_
 	}
 }
 
-static String gmj_xml_from_bytes(const PackedByteArray &bytes) {
-	if (bytes.is_empty()) {
-		return String();
+// Where a path written in the MJCF lives in Godot's filesystem. Relative paths
+// are taken from `base_dir` and may climb out of it with "..": simplify_path()
+// folds those segments, so "res://models/../assets/a.obj" reads
+// "res://assets/a.obj". Absolute paths (res://, user://, OS paths) are used as is.
+static String gmj_disk_path(const String &base_dir, const String &rel) {
+	if (rel.is_absolute_path()) {
+		return rel.simplify_path();
 	}
-	return String::utf8(reinterpret_cast<const char *>(bytes.ptr()), bytes.size());
+	return base_dir.path_join(rel).simplify_path();
 }
 
-static bool gmj_add_rel_file(mjVFS *vfs, const String &base_dir, const String &rel, int &added,
-                             PackedByteArray &out_bytes) {
-	if (!gmj_is_safe_rel(rel)) {
+// One file reference found in an MJCF document.
+struct GmjFileRef {
+	String file;    // attribute value, slashes normalized
+	String xml_dir; // directory of the referencing MJCF, relative to the model's base dir
+	bool is_model;  // <model file="..."> child model, scanned for its own assets
+};
+
+// Everything the asset scan needs from one MJCF document and its includes.
+struct GmjMjcfScan {
+	String meshdir;
+	String texturedir;
+	String assetdir;
+	std::vector<GmjFileRef> refs;
+};
+
+// Attributes that name a file on any MJCF element. `file` covers mesh,
+// texture, hfield, skin, flexcomp and model; the rest are the separate faces
+// of a cube texture.
+static const char *const kGmjFileAttrs[] = {"file",     "fileright", "fileleft", "fileup",
+                                            "filedown", "filefront", "fileback"};
+
+// Reads `file` (tried under each of `prefixes`, in order) into the VFS. The VFS
+// key is the path as MuJoCo composes it (prefix + file), plus the bare
+// attribute value, so the lookup succeeds whichever directory rule applies.
+static bool gmj_add_ref_to_vfs(mjVFS *vfs, const String &base_dir, const String &file,
+                               const PackedStringArray &prefixes, int &added, String &out_key,
+                               PackedByteArray &out_bytes) {
+	if (file.is_empty()) {
 		return false;
 	}
-	const String abs = base_dir.path_join(rel);
-	if (!FileAccess::file_exists(abs)) {
-		return false;
+	PackedStringArray candidates;
+	if (file.is_absolute_path()) {
+		candidates.push_back(file);
+	} else {
+		for (int64_t i = 0; i < prefixes.size(); ++i) {
+			const String candidate = prefixes[i].is_empty() ? file : prefixes[i].path_join(file);
+			if (!candidates.has(candidate)) {
+				candidates.push_back(candidate);
+			}
+		}
 	}
-	out_bytes = FileAccess::get_file_as_bytes(abs);
-	if (out_bytes.is_empty()) {
-		return false;
+	for (int64_t i = 0; i < candidates.size(); ++i) {
+		const String disk = gmj_disk_path(base_dir, candidates[i]);
+		if (!FileAccess::file_exists(disk)) {
+			continue;
+		}
+		out_bytes = FileAccess::get_file_as_bytes(disk);
+		if (out_bytes.is_empty()) {
+			continue;
+		}
+		out_key = candidates[i];
+		gmj_vfs_add(vfs, out_key, out_bytes, added);
+		if (out_key != file) {
+			gmj_vfs_add(vfs, file, out_bytes, added);
+		}
+		return true;
 	}
-	gmj_vfs_add(vfs, rel, out_bytes, added);
-	return true;
+	return false;
 }
 
-// Walk MJCF for <include file>, compiler meshdir/texturedir/assetdir, and
-// generic file="..." assets. Only those referenced paths (plus the contents of
-// compiler resource dirs) are copied into the VFS — never the whole project
-// tree, so a model sitting next to addons/ or .godot/ stays cheap.
-static void gmj_populate_vfs_from_mjcf(mjVFS *vfs, const String &base_dir, const String &rel_xml,
-                                       const String &xml_text, String &meshdir, String &texturedir, String &assetdir,
-                                       int &added, PackedStringArray &visited) {
-	if (rel_xml.is_empty() || visited.has(rel_xml)) {
+// Parses one MJCF document with a real XML parser (so comments, CDATA and
+// attribute spacing are handled correctly) and records its compiler resource
+// directories and file references. <include> files are added to the VFS and
+// scanned in place, since MuJoCo merges them into the including document.
+static void gmj_scan_mjcf(mjVFS *vfs, const String &base_dir, const String &rel_xml, const PackedByteArray &bytes,
+                          GmjMjcfScan &scan, int &added, PackedStringArray &visited) {
+	if (rel_xml.is_empty() || bytes.is_empty() || visited.has(rel_xml)) {
 		return;
 	}
 	visited.push_back(rel_xml);
 
-	PackedStringArray meshdirs;
-	PackedStringArray texturedirs;
-	PackedStringArray assetdirs;
-	gmj_find_quoted_attrs(xml_text, "meshdir", meshdirs);
-	gmj_find_quoted_attrs(xml_text, "texturedir", texturedirs);
-	gmj_find_quoted_attrs(xml_text, "assetdir", assetdirs);
-	if (meshdirs.size() > 0 && gmj_is_safe_rel(meshdirs[0])) {
-		meshdir = meshdirs[0];
-	}
-	if (texturedirs.size() > 0 && gmj_is_safe_rel(texturedirs[0])) {
-		texturedir = texturedirs[0];
-	}
-	if (assetdirs.size() > 0 && gmj_is_safe_rel(assetdirs[0])) {
-		assetdir = assetdirs[0];
-	}
-
-	if (!meshdir.is_empty()) {
-		gmj_add_dir_to_vfs(vfs, base_dir.path_join(meshdir), meshdir.ends_with("/") ? meshdir : meshdir + "/",
-		                   added);
-	}
-	if (!texturedir.is_empty() && texturedir != meshdir) {
-		gmj_add_dir_to_vfs(vfs, base_dir.path_join(texturedir),
-		                   texturedir.ends_with("/") ? texturedir : texturedir + "/", added);
-	}
-	if (!assetdir.is_empty() && assetdir != meshdir && assetdir != texturedir) {
-		gmj_add_dir_to_vfs(vfs, base_dir.path_join(assetdir),
-		                   assetdir.ends_with("/") ? assetdir : assetdir + "/", added);
+	Ref<XMLParser> parser;
+	parser.instantiate();
+	if (parser.is_null() || parser->open_buffer(bytes) != OK) {
+		return; // MuJoCo reports the actual parse error when it loads the file.
 	}
 
 	const String xml_dir = rel_xml.get_base_dir();
-	PackedStringArray files;
-	gmj_find_quoted_attrs(xml_text, "file", files);
-	for (int i = 0; i < files.size(); ++i) {
-		const String rel = files[i];
-		PackedStringArray candidates;
-		if (!xml_dir.is_empty()) {
-			candidates.push_back(xml_dir.path_join(rel));
+	while (parser->read() == OK) {
+		if (parser->get_node_type() != XMLParser::NODE_ELEMENT) {
+			continue;
 		}
-		candidates.push_back(rel);
-		if (!meshdir.is_empty()) {
-			candidates.push_back(meshdir.path_join(rel));
-		}
-		if (!texturedir.is_empty()) {
-			candidates.push_back(texturedir.path_join(rel));
-		}
-		if (!assetdir.is_empty()) {
-			candidates.push_back(assetdir.path_join(rel));
+		const String element = parser->get_node_name();
+
+		if (element == "compiler") {
+			if (parser->has_attribute("meshdir")) {
+				scan.meshdir = gmj_norm_rel(parser->get_named_attribute_value("meshdir"));
+			}
+			if (parser->has_attribute("texturedir")) {
+				scan.texturedir = gmj_norm_rel(parser->get_named_attribute_value("texturedir"));
+			}
+			if (parser->has_attribute("assetdir")) {
+				scan.assetdir = gmj_norm_rel(parser->get_named_attribute_value("assetdir"));
+			}
+			continue;
 		}
 
-		for (int c = 0; c < candidates.size(); ++c) {
-			PackedByteArray bytes;
-			if (!gmj_add_rel_file(vfs, base_dir, candidates[c], added, bytes)) {
+		if (element == "include") {
+			if (!parser->has_attribute("file")) {
 				continue;
 			}
-			if (candidates[c] != rel) {
-				gmj_vfs_add(vfs, rel, bytes, added);
+			const String file = gmj_norm_rel(parser->get_named_attribute_value("file"));
+			PackedStringArray prefixes;
+			prefixes.push_back(xml_dir);
+			prefixes.push_back(String());
+			String key;
+			PackedByteArray include_bytes;
+			if (gmj_add_ref_to_vfs(vfs, base_dir, file, prefixes, added, key, include_bytes)) {
+				gmj_scan_mjcf(vfs, base_dir, key, include_bytes, scan, added, visited);
 			}
-			if (gmj_looks_like_mjcf(candidates[c], bytes)) {
-				gmj_populate_vfs_from_mjcf(vfs, base_dir, candidates[c], gmj_xml_from_bytes(bytes),
-				                           meshdir, texturedir, assetdir, added, visited);
+			continue;
+		}
+
+		for (const char *attr : kGmjFileAttrs) {
+			if (!parser->has_attribute(attr)) {
+				continue;
 			}
-			break;
+			GmjFileRef ref;
+			ref.file = gmj_norm_rel(parser->get_named_attribute_value(attr));
+			ref.xml_dir = xml_dir;
+			ref.is_model = element == "model";
+			if (!ref.file.is_empty()) {
+				scan.refs.push_back(ref);
+			}
+		}
+	}
+}
+
+// Walk an MJCF document for <include file>, compiler meshdir / texturedir /
+// assetdir, and file attributes of asset elements. Only those referenced paths
+// (plus the contents of compiler resource dirs) are copied into the VFS, never
+// the whole project tree, so a model sitting next to addons/ or .godot/ stays
+// cheap.
+static void gmj_populate_vfs_from_mjcf(mjVFS *vfs, const String &base_dir, const String &rel_xml,
+                                       const PackedByteArray &bytes, int &added, PackedStringArray &visited) {
+	// Scan the whole include tree first: a <compiler> may come after the assets
+	// that depend on it, or live in an included file.
+	GmjMjcfScan scan;
+	gmj_scan_mjcf(vfs, base_dir, rel_xml, bytes, scan, added, visited);
+
+	PackedStringArray resource_dirs;
+	const String dirs[3] = {scan.meshdir, scan.texturedir, scan.assetdir};
+	for (const String &dir : dirs) {
+		if (!dir.is_empty() && !resource_dirs.has(dir)) {
+			resource_dirs.push_back(dir);
+		}
+	}
+	for (int64_t i = 0; i < resource_dirs.size(); ++i) {
+		const String dir = resource_dirs[i];
+		gmj_add_dir_to_vfs(vfs, gmj_disk_path(base_dir, dir), dir.ends_with("/") ? dir : dir + String("/"),
+		                   added);
+	}
+
+	for (const GmjFileRef &ref : scan.refs) {
+		PackedStringArray prefixes;
+		prefixes.push_back(ref.xml_dir);
+		prefixes.push_back(String());
+		prefixes.append_array(resource_dirs);
+		String key;
+		PackedByteArray ref_bytes;
+		if (!gmj_add_ref_to_vfs(vfs, base_dir, ref.file, prefixes, added, key, ref_bytes)) {
+			continue; // MuJoCo names the missing file in its load error.
+		}
+		if (ref.is_model) {
+			// A child model is a complete MJCF document with its own compiler
+			// settings and assets.
+			gmj_populate_vfs_from_mjcf(vfs, base_dir, key, ref_bytes, added, visited);
 		}
 	}
 }
@@ -257,6 +301,8 @@ void MjWorld::free_model() {
 	}
 	last_error = "";
 	last_vfs_files = 0;
+	time_accumulator = 0.0;
+	debug_fail_pending = false;
 }
 
 bool MjWorld::fail_load(const String &msg) {
@@ -268,24 +314,40 @@ bool MjWorld::fail_load(const String &msg) {
 
 bool MjWorld::commit_vfs_model(mjVFS_ *vfs, const String &main_name) {
 	const CharString main_cs = main_name.utf8();
+	const char *main_ptr = main_cs.get_data();
 	char error[1024] = {0};
-	mjModel *new_model = mj_loadXML(main_cs.get_data(), vfs, error, sizeof(error));
+	mjModel *new_model = nullptr;
+	// Every call below runs guarded: a MuJoCo fatal error fails this load
+	// instead of terminating the process.
+	const bool parsed = gmj_guarded([&]() { new_model = mj_loadXML(main_ptr, vfs, error, sizeof(error)); });
 	mj_deleteVFS(vfs);
+	if (!parsed) {
+		return fail_load("MuJoCo fatal error while compiling the model: " + gmj_last_fatal_error());
+	}
 	if (new_model == nullptr) {
 		// Keep any currently loaded model intact (load-then-swap).
 		return fail_load(String::utf8(error));
 	}
 
-	mjData *new_data = mj_makeData(new_model);
-	if (new_data == nullptr) {
-		mj_deleteModel(new_model);
-		return fail_load("failed to allocate mjData");
-	}
-
+	mjData *new_data = nullptr;
 	// Enable energy computation and run forward once so kinematics, sensors,
 	// COM and energy are valid on the first frame (before any step()).
 	new_model->opt.enableflags |= mjENBL_ENERGY;
-	mj_forward(new_model, new_data);
+	const bool initialized = gmj_guarded([&]() {
+		new_data = mj_makeData(new_model);
+		if (new_data != nullptr) {
+			mj_forward(new_model, new_data);
+		}
+	});
+	if (!initialized || new_data == nullptr) {
+		if (new_data != nullptr) {
+			mj_deleteData(new_data);
+		}
+		mj_deleteModel(new_model);
+		return fail_load(initialized ? String("failed to allocate mjData")
+		                             : "MuJoCo fatal error while initializing the model: " +
+		                                       gmj_last_fatal_error());
+	}
 
 	// Success: swap in the new model/data and release the old. Preserve the
 	// VFS file count from this load — free_model() would otherwise zero it.
@@ -325,12 +387,8 @@ bool MjWorld::load_model(const String &xml_path) {
 
 	const String base_dir = xml_path.get_base_dir();
 	if (!base_dir.is_empty()) {
-		String meshdir;
-		String texturedir;
-		String assetdir;
 		PackedStringArray visited;
-		gmj_populate_vfs_from_mjcf(&vfs, base_dir, main_name, gmj_xml_from_bytes(bytes), meshdir, texturedir,
-		                           assetdir, added, visited);
+		gmj_populate_vfs_from_mjcf(&vfs, base_dir, main_name, bytes, added, visited);
 	}
 
 	last_vfs_files = added;
@@ -364,13 +422,42 @@ bool MjWorld::is_ready() const {
 	return model != nullptr && data != nullptr;
 }
 
+bool MjWorld::handle_fatal_error(const String &where) {
+	const String message = "MuJoCo fatal error in " + where + ": " + gmj_last_fatal_error();
+	UtilityFunctions::push_error("MjWorld: " + message);
+
+	// The interrupted call left mjData half-updated. Put it back into the
+	// model's initial state; if even that fails, the model itself is unusable.
+	mjModel *m = model;
+	mjData *d = data;
+	const bool recovered = gmj_guarded([&]() {
+		mj_resetData(m, d);
+		mj_forward(m, d);
+	});
+	time_accumulator = 0.0;
+	if (!recovered) {
+		free_model();
+		UtilityFunctions::push_error("MjWorld: the model could not be reset after the error and was freed");
+	}
+	last_error = message;
+	emit_signal("simulation_error", last_error);
+	return false;
+}
+
 void MjWorld::reset() {
 	if (!is_ready()) {
 		return;
 	}
-	mj_resetData(model, data);
+	time_accumulator = 0.0;
+	mjModel *m = model;
+	mjData *d = data;
 	// Recompute derived quantities so queries are valid immediately after reset.
-	mj_forward(model, data);
+	if (!gmj_guarded([&]() {
+		    mj_resetData(m, d);
+		    mj_forward(m, d);
+	    })) {
+		handle_fatal_error("reset");
+	}
 }
 
 bool MjWorld::step(int n) {
@@ -381,17 +468,81 @@ bool MjWorld::step(int n) {
 	if (n <= 0) {
 		return true; // no-op for zero/negative counts
 	}
-	for (int i = 0; i < n; ++i) {
-		mj_step(model, data);
+	mjModel *m = model;
+	mjData *d = data;
+	const bool inject_fault = debug_fail_pending;
+	debug_fail_pending = false;
+	if (!gmj_guarded([&]() {
+		    if (inject_fault) {
+			    // Raised through MuJoCo's own error function, so it takes
+			    // exactly the path a real engine error takes.
+			    mju_error("fatal error injected by debug_fail_next_step()");
+		    }
+		    for (int i = 0; i < n; ++i) {
+			    mj_step(m, d);
+		    }
+	    })) {
+		return handle_fatal_error("step");
 	}
 	return true;
+}
+
+int MjWorld::advance(double delta) {
+	if (!is_ready()) {
+		last_error = "world is not ready";
+		return -1;
+	}
+	if (!std::isfinite(delta) || delta < 0.0) {
+		last_error = "advance expects a finite, non-negative delta, got " + String::num(delta);
+		UtilityFunctions::push_error("MjWorld.advance: " + last_error);
+		return -1;
+	}
+	const double dt = (double)model->opt.timestep;
+	if (!(dt > 0.0)) {
+		last_error = "model timestep must be positive";
+		UtilityFunctions::push_error("MjWorld.advance: " + last_error);
+		return -1;
+	}
+
+	time_accumulator += delta * time_scale;
+	// The epsilon keeps a delta that is an exact multiple of the timestep from
+	// losing a step to floating-point rounding.
+	double due = std::floor(time_accumulator / dt + 1e-9);
+	if (due < 0.0) {
+		due = 0.0;
+	}
+	int steps;
+	if (due > (double)max_steps_per_tick) {
+		// Simulation cannot keep up (or the frame hitched): run the cap and
+		// drop the backlog rather than fall further behind every tick.
+		steps = max_steps_per_tick;
+		time_accumulator = 0.0;
+	} else {
+		steps = (int)due;
+		time_accumulator -= (double)steps * dt;
+		if (time_accumulator < 0.0) {
+			time_accumulator = 0.0;
+		}
+	}
+	if (!step(steps)) {
+		return -1;
+	}
+	return steps;
+}
+
+void MjWorld::debug_fail_next_step() {
+	debug_fail_pending = true;
 }
 
 void MjWorld::forward() {
 	if (!is_ready()) {
 		return;
 	}
-	mj_forward(model, data);
+	mjModel *m = model;
+	mjData *d = data;
+	if (!gmj_guarded([&]() { mj_forward(m, d); })) {
+		handle_fatal_error("forward");
+	}
 }
 
 int MjWorld::get_nq() const {
@@ -426,10 +577,19 @@ double MjWorld::get_timestep() const {
 	return is_ready() ? (double)model->opt.timestep : 0.0;
 }
 
-void MjWorld::set_timestep(double dt) {
-	if (is_ready() && dt > 0.0) {
-		model->opt.timestep = (mjtNum)dt;
+bool MjWorld::set_timestep(double dt) {
+	if (!is_ready()) {
+		last_error = "world is not ready";
+		UtilityFunctions::push_error("MjWorld.set_timestep: " + last_error);
+		return false;
 	}
+	if (!std::isfinite(dt) || dt <= 0.0) {
+		last_error = "timestep must be a finite value greater than zero, got " + String::num(dt);
+		UtilityFunctions::push_error("MjWorld.set_timestep: " + last_error);
+		return false;
+	}
+	model->opt.timestep = (mjtNum)dt;
+	return true;
 }
 
 int MjWorld::body_id(const String &name) const {
@@ -595,12 +755,14 @@ bool MjWorld::set_xfrc_applied(int body_index, const Vector3 &force, const Vecto
 		return false;
 	}
 	mjtNum *xfrc = data->xfrc_applied + (6 * body_index);
-	xfrc[0] = (mjtNum)force.x;
-	xfrc[1] = (mjtNum)force.y;
-	xfrc[2] = (mjtNum)force.z;
-	xfrc[3] = (mjtNum)torque.x;
-	xfrc[4] = (mjtNum)torque.y;
-	xfrc[5] = (mjtNum)torque.z;
+	const Vector3 f = gmj::to_mujoco(force, y_up);
+	const Vector3 t = gmj::to_mujoco(torque, y_up);
+	xfrc[0] = (mjtNum)f.x;
+	xfrc[1] = (mjtNum)f.y;
+	xfrc[2] = (mjtNum)f.z;
+	xfrc[3] = (mjtNum)t.x;
+	xfrc[4] = (mjtNum)t.y;
+	xfrc[5] = (mjtNum)t.z;
 	return true;
 }
 
@@ -610,8 +772,8 @@ Dictionary MjWorld::get_xfrc_applied(int body_index) const {
 		return out;
 	}
 	const mjtNum *xfrc = data->xfrc_applied + (6 * body_index);
-	out["force"] = Vector3((float)xfrc[0], (float)xfrc[1], (float)xfrc[2]);
-	out["torque"] = Vector3((float)xfrc[3], (float)xfrc[4], (float)xfrc[5]);
+	out["force"] = gmj::vec(xfrc, y_up);
+	out["torque"] = gmj::vec(xfrc + 3, y_up);
 	return out;
 }
 
@@ -724,7 +886,11 @@ bool MjWorld::set_state(const PackedFloat64Array &state, int sig) {
 	// Recompute derived quantities so queries match the restored state. This
 	// does not touch the integration state itself, so stepping on from here
 	// reproduces the original trajectory.
-	mj_forward(model, data);
+	mjModel *m = model;
+	mjData *d = data;
+	if (!gmj_guarded([&]() { mj_forward(m, d); })) {
+		return handle_fatal_error("set_state");
+	}
 	return true;
 }
 
@@ -754,8 +920,15 @@ bool MjWorld::reset_to_keyframe(int key_index) {
 	if (key_index < 0 || key_index >= model->nkey) {
 		return fail_call("reset_to_keyframe", "keyframe index out of range: " + String::num_int64(key_index));
 	}
-	mj_resetDataKeyframe(model, data, key_index);
-	mj_forward(model, data);
+	mjModel *m = model;
+	mjData *d = data;
+	if (!gmj_guarded([&]() {
+		    mj_resetDataKeyframe(m, d, key_index);
+		    mj_forward(m, d);
+	    })) {
+		return handle_fatal_error("reset_to_keyframe");
+	}
+	time_accumulator = 0.0;
 	return true;
 }
 
@@ -938,8 +1111,7 @@ Vector3 MjWorld::body_world_position(int body_index) const {
 	if (!is_ready() || body_index < 0 || body_index >= model->nbody) {
 		return Vector3();
 	}
-	const mjtNum *xpos = data->xpos + (3 * body_index);
-	return Vector3((float)xpos[0], (float)xpos[1], (float)xpos[2]);
+	return gmj::vec(data->xpos + (3 * body_index), y_up);
 }
 
 Quaternion MjWorld::body_world_quaternion(int body_index) const {
@@ -947,8 +1119,7 @@ Quaternion MjWorld::body_world_quaternion(int body_index) const {
 		return Quaternion();
 	}
 	// MuJoCo stores quaternions as (w, x, y, z); Godot's Quaternion is (x, y, z, w).
-	const mjtNum *q = data->xquat + (4 * body_index);
-	return Quaternion((float)q[1], (float)q[2], (float)q[3], (float)q[0]);
+	return gmj::quat(data->xquat + (4 * body_index), y_up);
 }
 
 Transform3D MjWorld::body_world_transform(int body_index) const {
@@ -1051,7 +1222,11 @@ Array MjWorld::get_contacts() const {
 	for (int i = 0; i < data->ncon; ++i) {
 		const mjContact &c = data->contact[i];
 		mjtNum wrench[6] = {0};
-		mj_contactForce(model, data, i, wrench);
+		const mjModel *mj_m = model;
+		const mjData *mj_d = data;
+		if (!gmj_guarded([&]() { mj_contactForce(mj_m, mj_d, i, wrench); })) {
+			memset(wrench, 0, sizeof(wrench)); // report the contact with zero force
+		}
 		// c.frame is a 3x3 matrix whose rows are the contact axes in world
 		// coordinates (row 0 = normal). The contact force is expressed in that
 		// frame, so rotate it back into world space.
@@ -1061,9 +1236,9 @@ Array MjWorld::get_contacts() const {
 		const Vector3 force = n * (float)wrench[0] + t1 * (float)wrench[1] + t2 * (float)wrench[2];
 
 		Dictionary d;
-		d["pos"] = Vector3((float)c.pos[0], (float)c.pos[1], (float)c.pos[2]);
-		d["normal"] = n;
-		d["force"] = force;
+		d["pos"] = gmj::vec(c.pos, y_up);
+		d["normal"] = gmj::to_godot(n, y_up);
+		d["force"] = gmj::to_godot(force, y_up);
 		d["distance"] = (double)c.dist;
 		// Geom ids are -1 for flex contacts; body ids follow from the geoms.
 		const int g1 = c.geom[0];
@@ -1082,24 +1257,21 @@ Vector3 MjWorld::get_center_of_mass() const {
 		return Vector3();
 	}
 	// subtree_com of the world body (index 0) is the whole-model center of mass.
-	const mjtNum *com = data->subtree_com;
-	return Vector3((float)com[0], (float)com[1], (float)com[2]);
+	return gmj::vec(data->subtree_com, y_up);
 }
 
 Vector3 MjWorld::get_joint_anchor(int joint_index) const {
 	if (!is_ready() || joint_index < 0 || joint_index >= model->njnt) {
 		return Vector3();
 	}
-	const mjtNum *a = data->xanchor + (3 * joint_index);
-	return Vector3((float)a[0], (float)a[1], (float)a[2]);
+	return gmj::vec(data->xanchor + (3 * joint_index), y_up);
 }
 
 Vector3 MjWorld::get_joint_axis(int joint_index) const {
 	if (!is_ready() || joint_index < 0 || joint_index >= model->njnt) {
 		return Vector3();
 	}
-	const mjtNum *a = data->xaxis + (3 * joint_index);
-	return Vector3((float)a[0], (float)a[1], (float)a[2]);
+	return gmj::vec(data->xaxis + (3 * joint_index), y_up);
 }
 
 void MjWorld::sync_physics_process() {
@@ -1132,7 +1304,33 @@ int MjWorld::get_steps_per_tick() const {
 
 void MjWorld::set_auto_step(bool p_enabled) {
 	auto_step = p_enabled;
+	time_accumulator = 0.0;
 	sync_physics_process();
+}
+
+void MjWorld::set_real_time(bool p_enabled) {
+	real_time = p_enabled;
+	time_accumulator = 0.0;
+}
+
+bool MjWorld::get_real_time() const {
+	return real_time;
+}
+
+void MjWorld::set_time_scale(double p_scale) {
+	time_scale = (std::isfinite(p_scale) && p_scale > 0.0) ? p_scale : 0.0;
+}
+
+double MjWorld::get_time_scale() const {
+	return time_scale;
+}
+
+void MjWorld::set_max_steps_per_tick(int p_steps) {
+	max_steps_per_tick = p_steps < 1 ? 1 : p_steps;
+}
+
+int MjWorld::get_max_steps_per_tick() const {
+	return max_steps_per_tick;
 }
 
 bool MjWorld::get_auto_step() const {
@@ -1152,12 +1350,17 @@ void MjWorld::_ready() {
 }
 
 void MjWorld::_physics_process(double delta) {
-	(void)delta;
 	if (Engine::get_singleton()->is_editor_hint()) {
 		return;
 	}
-	if (auto_step && is_ready()) {
-		step(steps_per_tick);
+	if (!auto_step || !is_ready()) {
+		return;
+	}
+	const bool ok = real_time ? advance(delta) >= 0 : step(steps_per_tick);
+	if (!ok) {
+		// Stop instead of repeating the same failure on every physics tick.
+		UtilityFunctions::push_warning("MjWorld: auto_step was turned off after a simulation error");
+		set_auto_step(false);
 	}
 }
 
@@ -1169,6 +1372,8 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_ready"), &MjWorld::is_ready);
 	ClassDB::bind_method(D_METHOD("reset"), &MjWorld::reset);
 	ClassDB::bind_method(D_METHOD("step", "n"), &MjWorld::step, DEFVAL(1));
+	ClassDB::bind_method(D_METHOD("advance", "delta"), &MjWorld::advance);
+	ClassDB::bind_method(D_METHOD("debug_fail_next_step"), &MjWorld::debug_fail_next_step);
 	ClassDB::bind_method(D_METHOD("forward"), &MjWorld::forward);
 
 	ClassDB::bind_method(D_METHOD("get_nq"), &MjWorld::get_nq);
@@ -1262,14 +1467,28 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_steps_per_tick"), &MjWorld::get_steps_per_tick);
 	ClassDB::bind_method(D_METHOD("set_auto_step", "enabled"), &MjWorld::set_auto_step);
 	ClassDB::bind_method(D_METHOD("get_auto_step"), &MjWorld::get_auto_step);
+	ClassDB::bind_method(D_METHOD("set_real_time", "enabled"), &MjWorld::set_real_time);
+	ClassDB::bind_method(D_METHOD("get_real_time"), &MjWorld::get_real_time);
+	ClassDB::bind_method(D_METHOD("set_time_scale", "scale"), &MjWorld::set_time_scale);
+	ClassDB::bind_method(D_METHOD("get_time_scale"), &MjWorld::get_time_scale);
+	ClassDB::bind_method(D_METHOD("set_max_steps_per_tick", "steps"), &MjWorld::set_max_steps_per_tick);
+	ClassDB::bind_method(D_METHOD("get_max_steps_per_tick"), &MjWorld::get_max_steps_per_tick);
 
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "model_path", PROPERTY_HINT_FILE, "*.xml,*.mjcf"), "set_model_path",
 	             "get_model_path");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "steps_per_tick"), "set_steps_per_tick", "get_steps_per_tick");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_step"), "set_auto_step", "get_auto_step");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "real_time"), "set_real_time", "get_real_time");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "time_scale", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"),
+	             "set_time_scale", "get_time_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_steps_per_tick", PROPERTY_HINT_RANGE, "1,1000,1,or_greater"),
+	             "set_max_steps_per_tick", "get_max_steps_per_tick");
+
+	_bind_model_methods();
 
 	ADD_SIGNAL(MethodInfo("model_loaded"));
 	ADD_SIGNAL(MethodInfo("load_failed", PropertyInfo(Variant::STRING, "error")));
+	ADD_SIGNAL(MethodInfo("simulation_error", PropertyInfo(Variant::STRING, "error")));
 
 	BIND_ENUM_CONSTANT(STATE_TIME);
 	BIND_ENUM_CONSTANT(STATE_QPOS);
