@@ -98,11 +98,23 @@ jobs:
             | tee vdebug.log
           grep -q "VISUAL DEBUG DATA TEST: PASS" vdebug.log
 
+      - name: Visual test (introspection / Y-up / MjVisual)
+        run: |
+          ./Godot_v${GODOT_VERSION}_linux.x86_64 --headless --path demo res://VisualTest.tscn 2>&1 \
+            | tee visual.log
+          grep -q "VISUAL TEST: PASS" visual.log
+
       - name: External forces test (xfrc_applied)
         run: |
           ./Godot_v${GODOT_VERSION}_linux.x86_64 --headless --path demo res://ExternalForcesTest.tscn 2>&1 \
             | tee xfrc.log
           grep -q "EXTERNAL FORCES TEST: PASS" xfrc.log
+
+      - name: Robustness test (fatal errors / real-time stepping / asset scan)
+        run: |
+          ./Godot_v${GODOT_VERSION}_linux.x86_64 --headless --path demo res://RobustnessTest.tscn 2>&1 \
+            | tee robust.log
+          grep -q "ROBUSTNESS TEST: PASS" robust.log
 
       - name: State / keyframe / mocap / raycast test
         run: |
