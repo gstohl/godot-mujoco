@@ -15,10 +15,11 @@ native `MjWorld` node usable from **GDScript** (and from C# via the engine's
 > prebuilts exist). Device/emulator runtime is a follow-up — see
 > [Mobile](#mobile-ios--android).
 
-![Chaotic double pendulum simulated by MuJoCo inside Godot](docs/chaos_double_pendulum.gif)
+![Chaotic pendulum that gains a link every few seconds, simulated by MuJoCo inside Godot](docs/chaos_pendulum.gif)
 
-*A chaotic double pendulum: MuJoCo integrates the dynamics entirely in-engine and
-the joint state drives Godot nodes. See [`ChaosPendulum.tscn`](demo/ChaosPendulum.tscn).*
+*A chaotic pendulum that grows: it starts as a double pendulum and gains a link
+every few seconds. MuJoCo integrates the dynamics entirely in-engine and
+`MjVisual` draws the model. See [`ChaosPendulum.tscn`](demo/ChaosPendulum.tscn).*
 
 ![Visual debug overlay: contact points, force arrows, body frames and center of mass](docs/visual_debug.gif)
 
@@ -125,7 +126,7 @@ cmake --build build-release -j
 
 ## Run
 
-Visual demo (a MuJoCo-simulated pendulum driven every physics tick):
+Visual demo (a MuJoCo-simulated pendulum driven every physics tick, drawn by `MjVisual`):
 
 ```bash
 godot --path demo
@@ -140,9 +141,12 @@ sensors and body pose, exits non-zero on failure — suitable for CI):
 godot --headless --path demo res://HeadlessTest.tscn
 ```
 
-Chaotic **double pendulum** — a visual demo and a headless test that shows
-sensitive dependence on initial conditions (a 1e-5 rad perturbation diverges to
-O(1)), which also exercises multi-instance isolation:
+Chaotic **pendulum** — a visual demo and a headless test. The visual demo starts
+as a double pendulum and adds a link every few seconds (up to six, then it
+starts over), rebuilding the model from generated MJCF and carrying the running
+state across. The headless test shows sensitive dependence on initial conditions
+(a 1e-5 rad perturbation diverges to O(1)), which also exercises multi-instance
+isolation, and checks that a grown chain keeps its state:
 
 ```bash
 godot --path demo res://ChaosPendulum.tscn              # visual

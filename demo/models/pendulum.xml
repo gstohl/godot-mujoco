@@ -1,9 +1,18 @@
 <mujoco model="pendulum">
   <option timestep="0.01" gravity="0 0 -9.81"/>
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.25 0.3 0.36" rgb2="0.34 0.4 0.47"
+             width="256" height="256"/>
+    <material name="grid" texture="grid" texrepeat="1 1" texuniform="true" reflectance="0"/>
+    <material name="hub" rgba="0.92 0.93 0.96 1" specular="0.8" shininess="0.8"/>
+  </asset>
   <worldbody>
+    <!-- Visual-only floor and hub: no collisions, no mass. -->
+    <geom name="floor" type="plane" size="4 4 0.1" material="grid" contype="0" conaffinity="0"/>
     <body name="pendulum" pos="0 0 1">
       <joint name="hinge" type="hinge" axis="0 1 0"/>
-      <geom type="capsule" fromto="0 0 0 0 0 -0.6" size="0.04" density="600"/>
+      <geom name="rod" type="capsule" fromto="0 0 0 0 0 -0.6" size="0.04" density="600" rgba="0.3 0.6 0.9 1"/>
+      <geom name="hub" type="sphere" size="0.065" material="hub" density="0" contype="0" conaffinity="0"/>
     </body>
   </worldbody>
   <actuator>
