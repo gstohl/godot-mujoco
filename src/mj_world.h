@@ -9,6 +9,7 @@
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_float64_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/quaternion.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
@@ -278,7 +279,11 @@ public:
 	Dictionary get_debug_info() const; // aggregate snapshot for logging/inspection
 
 	// Visual-debug geometry (same frame rule; feeds the MjDebugDraw overlay).
-	Array get_contacts() const;         // [{ pos, normal, force, distance, geom1, geom2, body1, body2 }]
+	Array get_contacts() const; // [{ pos, normal, force, distance, geom1, geom2, body1, body2 }]
+	// The same positions / forces as get_contacts(), in the same order, as
+	// flat arrays: far cheaper when only those are needed every frame.
+	PackedVector3Array get_contact_positions() const;
+	PackedVector3Array get_contact_forces() const;
 	Vector3 get_center_of_mass() const; // whole-model COM
 	Vector3 get_joint_anchor(int joint_index) const;
 	Vector3 get_joint_axis(int joint_index) const;

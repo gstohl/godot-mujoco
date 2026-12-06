@@ -29,7 +29,16 @@ func _ready() -> void:
 	if contacts.size() > 0:
 		print("example contact: %s" % str(contacts[0]))
 
-	var passed: bool = ncon > 0 and contacts.size() == ncon and total_up > 0.0
+	# The flat arrays carry the same points and forces, in the same order.
+	var positions := w.get_contact_positions()
+	var forces := w.get_contact_forces()
+	var flat_ok := positions.size() == ncon and forces.size() == ncon
+	for i in mini(ncon, positions.size()):
+		flat_ok = flat_ok and positions[i].is_equal_approx(contacts[i]["pos"]) \
+			and forces[i].is_equal_approx(contacts[i]["force"])
+	print("flat contact arrays match: %s" % flat_ok)
+
+	var passed: bool = ncon > 0 and contacts.size() == ncon and total_up > 0.0 and flat_ok
 	if passed:
 		print("VISUAL DEBUG DATA TEST: PASS")
 		get_tree().quit(0)

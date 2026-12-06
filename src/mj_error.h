@@ -21,6 +21,18 @@ void gmj_remove_log_handler();
 // Message of the most recent fatal error caught by gmj_guarded() on this thread.
 String gmj_last_fatal_error();
 
+// setjmp() also saves the signal mask on Apple platforms and Android, which
+// costs a system call per guarded call. The mask is never changed inside a
+// guard, so use the variants that skip it there. (On glibc and Windows plain
+// setjmp() already leaves the mask alone.)
+#if defined(__APPLE__) || defined(__ANDROID__)
+#define GMJ_SETJMP(env) _setjmp(env)
+#define GMJ_LONGJMP(env, value) _longjmp(env, value)
+#else
+#define GMJ_SETJMP(env) setjmp(env)
+#define GMJ_LONGJMP(env, value) longjmp(env, value)
+#endif
+
 // Internal: one active guard per nested gmj_guarded() call on this thread.
 struct GmjErrorGuard {
 	std::jmp_buf env;
@@ -41,7 +53,7 @@ bool gmj_guarded(F &&fn) {
 	GmjErrorGuard *&top = gmj_error_guard_top();
 	guard.prev = top;
 	top = &guard;
-	if (setjmp(guard.env) == 0) {
+	if (GMJ_SETJMP(guard.env) == 0) {
 		fn();
 		gmj_error_guard_top() = guard.prev;
 		return true;

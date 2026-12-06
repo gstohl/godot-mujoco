@@ -10,16 +10,19 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/plane_mesh.hpp>
 #include <godot_cpp/classes/sphere_mesh.hpp>
-#include <godot_cpp/classes/surface_tool.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/object.hpp>
 #include <godot_cpp/variant/callable.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
 
 #include <mujoco/mujoco.h>
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 using namespace godot;
 
@@ -178,26 +181,61 @@ Ref<ArrayMesh> MjVisual::make_hfield(const mjModel_ *m, int hfield_id) {
 			const auto uv = [&](int r, int c) {
 				return Vector2((float)c / (float)(ncol - 1), (float)r / (float)(nrow - 1));
 			};
-			Ref<SurfaceTool> st;
-			st.instantiate();
-			st->begin(Mesh::PRIMITIVE_TRIANGLES);
-			const auto emit = [&](int r, int c) {
-				st->set_uv(uv(r, c));
-				st->add_vertex(point(r, c));
-			};
-			for (int r = 0; r + 1 < nrow; ++r) {
-				for (int c = 0; c + 1 < ncol; ++c) {
-					// Clockwise seen from above (Godot's front face).
-					emit(r, c);
-					emit(r + 1, c + 1);
-					emit(r, c + 1);
-					emit(r, c);
-					emit(r + 1, c);
-					emit(r + 1, c + 1);
+			// One vertex per grid point, shared by the surrounding triangles
+			// (an indexed mesh), with smooth normals from the height
+			// differences of the neighbouring points.
+			const int64_t nvert = (int64_t)nrow * ncol;
+			PackedVector3Array verts;
+			PackedVector3Array normals;
+			PackedVector2Array uvs;
+			PackedInt32Array indices;
+			verts.resize(nvert);
+			normals.resize(nvert);
+			uvs.resize(nvert);
+			indices.resize(6 * (int64_t)(nrow - 1) * (ncol - 1));
+			Vector3 *vw = verts.ptrw();
+			Vector3 *nw = normals.ptrw();
+			Vector2 *uw = uvs.ptrw();
+			int32_t *iw = indices.ptrw();
+			for (int r = 0; r < nrow; ++r) {
+				const int r0 = r > 0 ? r - 1 : r;
+				const int r1 = r + 1 < nrow ? r + 1 : r;
+				for (int c = 0; c < ncol; ++c) {
+					const int c0 = c > 0 ? c - 1 : c;
+					const int c1 = c + 1 < ncol ? c + 1 : c;
+					const int64_t i = ((int64_t)r * ncol) + c;
+					vw[i] = point(r, c);
+					uw[i] = uv(r, c);
+					// Along +column the surface runs towards +X, along +row
+					// towards MuJoCo +Y = Godot -Z; their cross product points up.
+					const Vector3 n =
+					        (point(r, c1) - point(r, c0)).cross(point(r1, c) - point(r0, c));
+					nw[i] = n.length_squared() > 0.0f ? n.normalized() : Vector3(0, 1, 0);
 				}
 			}
-			st->generate_normals();
-			mesh = st->commit();
+			for (int r = 0; r + 1 < nrow; ++r) {
+				for (int c = 0; c + 1 < ncol; ++c) {
+					const int32_t i00 = (int32_t)((r * ncol) + c);
+					const int32_t i01 = i00 + 1;
+					const int32_t i10 = i00 + (int32_t)ncol;
+					const int32_t i11 = i10 + 1;
+					// Clockwise seen from above (Godot's front face).
+					*iw++ = i00;
+					*iw++ = i11;
+					*iw++ = i01;
+					*iw++ = i00;
+					*iw++ = i10;
+					*iw++ = i11;
+				}
+			}
+			Array arrays;
+			arrays.resize(Mesh::ARRAY_MAX);
+			arrays[Mesh::ARRAY_VERTEX] = verts;
+			arrays[Mesh::ARRAY_NORMAL] = normals;
+			arrays[Mesh::ARRAY_TEX_UV] = uvs;
+			arrays[Mesh::ARRAY_INDEX] = indices;
+			mesh.instantiate();
+			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 		}
 	}
 	hfield_cache[hfield_id] = mesh;
@@ -420,6 +458,7 @@ void MjVisual::clear() {
 	body_nodes.clear();
 	geom_nodes.clear();
 	site_nodes.clear();
+	synced_pose.clear();
 	mesh_cache.clear();
 	hfield_cache.clear();
 	texture_cache.clear();
@@ -486,6 +525,7 @@ void MjVisual::rebuild() {
 		}
 	}
 
+	synced_pose.assign(7 * (size_t)m->nbody, std::numeric_limits<float>::quiet_NaN());
 	built_model = m;
 	sync();
 	emit_signal("rebuilt");
@@ -508,10 +548,37 @@ void MjVisual::sync() {
 	}
 	const mjData *d = world->get_data_ptr();
 	// Body 0 is the fixed world body; it stays at the identity.
+	if (synced_pose.size() != 7 * (size_t)m->nbody) {
+		synced_pose.assign(7 * (size_t)m->nbody, std::numeric_limits<float>::quiet_NaN());
+	}
 	for (int b = 1; b < m->nbody; ++b) {
-		Node3D *n = gmj_instance<Node3D>(body_nodes[(size_t)b]);
+		// Skip bodies that have not moved since the last sync. Writing a
+		// transform is an engine call that also notifies every child node, so
+		// this is what keeps large scenes of fixed or resting bodies cheap.
+		// Compared at float precision: solver jitter far below what Godot can
+		// represent must not count as motion.
+		const mjtNum *pos = d->xpos + (3 * b);
+		const mjtNum *quat = d->xquat + (4 * b);
+		const float pose[7] = {(float)pos[0],  (float)pos[1],  (float)pos[2], (float)quat[0],
+		                       (float)quat[1], (float)quat[2], (float)quat[3]};
+		float *last = synced_pose.data() + (7 * (size_t)b);
+		bool moved = false;
+		for (int k = 0; k < 7; ++k) {
+			// `!=` is also true for the NaN "never written" marker.
+			if (last[k] != pose[k]) {
+				moved = true;
+				break;
+			}
+		}
+		if (!moved) {
+			continue;
+		}
+		// Instance ids are never reused, so an id that still resolves is the
+		// Node3D created in rebuild(): no checked cast needed on this hot path.
+		Node3D *n = static_cast<Node3D *>(ObjectDB::get_instance(body_nodes[(size_t)b]));
 		if (n != nullptr) {
-			n->set_transform(gmj::xform(d->xpos + (3 * b), d->xquat + (4 * b), kYUp));
+			n->set_transform(gmj::xform(pos, quat, kYUp));
+			memcpy(last, pose, sizeof(pose));
 		}
 	}
 }

@@ -11,6 +11,16 @@ endif()
 
 project(godot_mujoco_gdextension LANGUAGES C CXX)
 
+# Single-config generators (Makefiles, Ninja) compile with no optimization at
+# all when CMAKE_BUILD_TYPE is empty, which makes a plain `cmake -S . -B build`
+# produce a several times slower extension. Default to an optimized build;
+# pass -DCMAKE_BUILD_TYPE=Debug (or RelWithDebInfo) to debug the extension.
+get_property(_gmj_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT _gmj_multi_config AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, RelWithDebInfo, Debug)" FORCE)
+    message(STATUS "CMAKE_BUILD_TYPE not set; defaulting to Release")
+endif()
+
 include(FetchContent)
 
 # ---------------------------------------------------------------------------

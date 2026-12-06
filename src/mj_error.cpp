@@ -38,7 +38,7 @@ static void gmj_log_handler(const mjLogMessage *msg) {
 			strncpy(tls_fatal_message, msg->subject, sizeof(tls_fatal_message) - 1);
 			tls_fatal_message[sizeof(tls_fatal_message) - 1] = '\0';
 			// The caller of gmj_guarded() reports the message.
-			longjmp(guard->env, 1);
+			GMJ_LONGJMP(guard->env, 1);
 		}
 		// No guard on this thread: there is nowhere safe to resume, so stop
 		// with a clear message rather than corrupt memory.

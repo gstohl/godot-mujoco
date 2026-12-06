@@ -47,6 +47,10 @@ class MjVisual : public Node3D {
 	std::vector<uint64_t> body_nodes; // instance ids, 0 = none
 	std::vector<uint64_t> geom_nodes;
 	std::vector<uint64_t> site_nodes;
+	// Pose last written to each body node (position xyz + quaternion wxyz, at
+	// the float precision Godot uses), so sync() only touches bodies that
+	// actually moved. NaN = never written.
+	std::vector<float> synced_pose;
 
 	// Per-rebuild caches so shared assets become shared resources.
 	std::map<int, Ref<ArrayMesh>> mesh_cache;
@@ -86,7 +90,10 @@ public:
 	// Remove every generated node.
 	void clear();
 	// Move the body nodes to the simulation's current pose. Runs every frame
-	// from _process; call it yourself to update at another moment.
+	// from _process; call it yourself to update at another moment. Only bodies
+	// whose pose changed since the last sync are written, so fixed and resting
+	// bodies cost next to nothing. A body node you moved yourself therefore
+	// stays where you put it until the simulation moves that body.
 	void sync();
 
 	// Generated nodes, for attaching your own children (a camera on a body, a

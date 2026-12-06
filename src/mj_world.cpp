@@ -15,6 +15,7 @@
 
 #include <mujoco/mujoco.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <type_traits>
@@ -1219,40 +1220,98 @@ Dictionary MjWorld::get_debug_info() const {
 	return info;
 }
 
-Array MjWorld::get_contacts() const {
-	Array out;
-	if (!is_ready()) {
-		return out;
+// World-frame (MuJoCo) force of every active contact, 3 values per contact.
+// All wrenches are computed inside one guard: a guarded callback may only make
+// plain MuJoCo calls, and this keeps the guard out of the per-contact loop.
+static std::vector<float> gmj_contact_forces(const mjModel *m, const mjData *d) {
+	const int ncon = d->ncon;
+	std::vector<mjtNum> wrenches(6 * (size_t)ncon, 0);
+	mjtNum *wrench_ptr = wrenches.data();
+	if (!gmj_guarded([&]() {
+		    for (int i = 0; i < ncon; ++i) {
+			    mj_contactForce(m, d, i, wrench_ptr + (6 * i));
+		    }
+	    })) {
+		std::fill(wrenches.begin(), wrenches.end(), (mjtNum)0); // report the contacts with zero force
 	}
-	for (int i = 0; i < data->ncon; ++i) {
-		const mjContact &c = data->contact[i];
-		mjtNum wrench[6] = {0};
-		const mjModel *mj_m = model;
-		const mjData *mj_d = data;
-		if (!gmj_guarded([&]() { mj_contactForce(mj_m, mj_d, i, wrench); })) {
-			memset(wrench, 0, sizeof(wrench)); // report the contact with zero force
-		}
+	std::vector<float> forces(3 * (size_t)ncon);
+	for (int i = 0; i < ncon; ++i) {
 		// c.frame is a 3x3 matrix whose rows are the contact axes in world
 		// coordinates (row 0 = normal). The contact force is expressed in that
 		// frame, so rotate it back into world space.
-		const Vector3 n((float)c.frame[0], (float)c.frame[1], (float)c.frame[2]);
-		const Vector3 t1((float)c.frame[3], (float)c.frame[4], (float)c.frame[5]);
-		const Vector3 t2((float)c.frame[6], (float)c.frame[7], (float)c.frame[8]);
-		const Vector3 force = n * (float)wrench[0] + t1 * (float)wrench[1] + t2 * (float)wrench[2];
+		const mjtNum *frame = d->contact[i].frame;
+		const mjtNum *wrench = wrench_ptr + (6 * i);
+		for (int k = 0; k < 3; ++k) {
+			forces[(3 * (size_t)i) + k] = (float)frame[k] * (float)wrench[0] +
+			                              (float)frame[3 + k] * (float)wrench[1] +
+			                              (float)frame[6 + k] * (float)wrench[2];
+		}
+	}
+	return forces;
+}
 
+Array MjWorld::get_contacts() const {
+	Array out;
+	if (!is_ready() || data->ncon <= 0) {
+		return out;
+	}
+	const int ncon = data->ncon;
+	const std::vector<float> forces = gmj_contact_forces(model, data);
+
+	// Build the keys once per call instead of once per contact.
+	const Variant k_pos = String("pos");
+	const Variant k_normal = String("normal");
+	const Variant k_force = String("force");
+	const Variant k_distance = String("distance");
+	const Variant k_geom1 = String("geom1");
+	const Variant k_geom2 = String("geom2");
+	const Variant k_body1 = String("body1");
+	const Variant k_body2 = String("body2");
+
+	out.resize(ncon);
+	for (int i = 0; i < ncon; ++i) {
+		const mjContact &c = data->contact[i];
 		Dictionary d;
-		d["pos"] = gmj::vec(c.pos, y_up);
-		d["normal"] = gmj::to_godot(n, y_up);
-		d["force"] = gmj::to_godot(force, y_up);
-		d["distance"] = (double)c.dist;
+		d[k_pos] = gmj::vec(c.pos, y_up);
+		d[k_normal] = gmj::vec(c.frame, y_up); // row 0 of the contact frame
+		d[k_force] = gmj::vec(forces.data() + (3 * (size_t)i), y_up);
+		d[k_distance] = (double)c.dist;
 		// Geom ids are -1 for flex contacts; body ids follow from the geoms.
 		const int g1 = c.geom[0];
 		const int g2 = c.geom[1];
-		d["geom1"] = g1;
-		d["geom2"] = g2;
-		d["body1"] = (g1 >= 0 && g1 < model->ngeom) ? model->geom_bodyid[g1] : -1;
-		d["body2"] = (g2 >= 0 && g2 < model->ngeom) ? model->geom_bodyid[g2] : -1;
-		out.push_back(d);
+		d[k_geom1] = g1;
+		d[k_geom2] = g2;
+		d[k_body1] = (g1 >= 0 && g1 < model->ngeom) ? model->geom_bodyid[g1] : -1;
+		d[k_body2] = (g2 >= 0 && g2 < model->ngeom) ? model->geom_bodyid[g2] : -1;
+		out[i] = d;
+	}
+	return out;
+}
+
+PackedVector3Array MjWorld::get_contact_positions() const {
+	PackedVector3Array out;
+	if (!is_ready() || data->ncon <= 0) {
+		return out;
+	}
+	out.resize(data->ncon);
+	Vector3 *w = out.ptrw();
+	for (int i = 0; i < data->ncon; ++i) {
+		w[i] = gmj::vec(data->contact[i].pos, y_up);
+	}
+	return out;
+}
+
+PackedVector3Array MjWorld::get_contact_forces() const {
+	PackedVector3Array out;
+	if (!is_ready() || data->ncon <= 0) {
+		return out;
+	}
+	const int ncon = data->ncon;
+	const std::vector<float> forces = gmj_contact_forces(model, data);
+	out.resize(ncon);
+	Vector3 *w = out.ptrw();
+	for (int i = 0; i < ncon; ++i) {
+		w[i] = gmj::vec(forces.data() + (3 * (size_t)i), y_up);
 	}
 	return out;
 }
@@ -1462,6 +1521,8 @@ void MjWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_debug_info"), &MjWorld::get_debug_info);
 
 	ClassDB::bind_method(D_METHOD("get_contacts"), &MjWorld::get_contacts);
+	ClassDB::bind_method(D_METHOD("get_contact_positions"), &MjWorld::get_contact_positions);
+	ClassDB::bind_method(D_METHOD("get_contact_forces"), &MjWorld::get_contact_forces);
 	ClassDB::bind_method(D_METHOD("get_center_of_mass"), &MjWorld::get_center_of_mass);
 	ClassDB::bind_method(D_METHOD("get_joint_anchor", "joint_index"), &MjWorld::get_joint_anchor);
 	ClassDB::bind_method(D_METHOD("get_joint_axis", "joint_index"), &MjWorld::get_joint_axis);

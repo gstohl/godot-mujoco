@@ -83,6 +83,9 @@ cmake -S . -B build                 # editor / debug (default GODOTCPP_TARGET=te
 cmake --build build -j
 ```
 
+The build is optimized (`CMAKE_BUILD_TYPE=Release`) unless you choose otherwise;
+pass `-DCMAKE_BUILD_TYPE=Debug` or `RelWithDebInfo` to debug the extension itself.
+
 This will:
 
 1. Download the pinned prebuilt **MuJoCo** release (default `4.1.0`) and verify
@@ -249,7 +252,8 @@ Or with **zero code**: add an `MjWorld` node, set its `model_path` and enable
 - Debug: `get_ncon()` (active contacts), `get_kinetic_energy()`,
   `get_potential_energy()`, `get_warnings()`, `has_warnings()`,
   `get_debug_info()` (aggregate `Dictionary` snapshot)
-- Visual debug: `get_contacts()`, `get_center_of_mass()`, `get_joint_anchor(i)`,
+- Visual debug: `get_contacts()`, `get_contact_positions()`,
+  `get_contact_forces()`, `get_center_of_mass()`, `get_joint_anchor(i)`,
   `get_joint_axis(i)`, plus the `MjDebugDraw` overlay node
 - Properties: `model_path` (setting it while the node is in-tree reloads),
   `auto_step` (`_physics_process` is enabled only when this is true),
@@ -315,6 +319,9 @@ and `auto_step`, and an `MjVisual` node under it
   body or swap a geom's material. They are regenerated on every model load;
   connect to the `rebuilt` signal to re-attach.
 - `rebuild()`, `clear()` and `sync()` are available for manual control.
+  `sync()` only writes the bodies whose pose changed, so fixed and resting
+  bodies are free; a body node you move yourself stays put until the simulation
+  moves that body.
 
 Not drawn yet: flex / skin deformables, cube and skybox textures, and the
 model's lights and cameras. Nothing is generated inside the editor, because
@@ -454,7 +461,11 @@ dbg.show_contact_forces = true # toggles: frames / joints / com / contacts / for
 
 The underlying geometry is also exposed directly: `get_contacts()` (each with
 `pos`, world-space `normal`, `force`, and penetration `distance`),
-`get_center_of_mass()`, `get_joint_anchor(i)` and `get_joint_axis(i)`. See
+`get_center_of_mass()`, `get_joint_anchor(i)` and `get_joint_axis(i)`.
+`get_contacts()` builds a `Dictionary` per contact; when you only need the points
+or forces every frame, `get_contact_positions()` and `get_contact_forces()`
+return the same values, in the same order, as `PackedVector3Array`s at a fraction
+of the cost. See
 [`VisualDebug.tscn`](demo/VisualDebug.tscn) for a runnable example — falling
 balls whose resting contact forces sum to their weight.
 
