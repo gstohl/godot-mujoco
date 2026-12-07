@@ -144,6 +144,12 @@ func _ready() -> void:
 	_check(vis.get_geom_node(can).mesh is CylinderMesh, "cylinder visual")
 	_check(vis.get_geom_node(gem).mesh is ArrayMesh, "mesh visual")
 	_check(vis.get_geom_node(w.geom_id("hill")).mesh is ArrayMesh, "hfield visual")
+	var hill_arrays := (vis.get_geom_node(w.geom_id("hill")).mesh as ArrayMesh).surface_get_arrays(0)
+	var hill_normals: PackedVector3Array = hill_arrays[Mesh.ARRAY_NORMAL]
+	var hill_up := hill_normals.size() == (hill_arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+	for normal in hill_normals:
+		hill_up = hill_up and normal.y > 0.0 and normal.is_normalized()
+	_check(hill_up and (hill_arrays[Mesh.ARRAY_INDEX] as PackedInt32Array).size() > 0, "hfield normals face up")
 	var floor_node := vis.get_geom_node(floor_id)
 	_check(floor_node.mesh is PlaneMesh and (floor_node.mesh as PlaneMesh).size.is_equal_approx(Vector2(8, 8)), "plane visual")
 	var floor_mat := floor_node.material_override as StandardMaterial3D

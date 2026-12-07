@@ -60,12 +60,14 @@ func _process(_delta: float) -> void:
 		_cross(m2g(world.get_center_of_mass()), 0.08, Color.MAGENTA)
 
 	if show_contacts:
-		for c in world.get_contacts():
-			var p: Vector3 = m2g(c["pos"])
+		# Flat arrays rather than get_contacts(): no dictionary per contact.
+		var positions := world.get_contact_positions()
+		var forces := world.get_contact_forces() if show_contact_forces else PackedVector3Array()
+		for i in positions.size():
+			var p := m2g(positions[i])
 			_cross(p, 0.05, Color.AQUA)
 			if show_contact_forces:
-				var f: Vector3 = m2g(c["force"]) * force_scale
-				_line(p, p + f, Color.ORANGE)
+				_line(p, p + m2g(forces[i]) * force_scale, Color.ORANGE)
 
 	# ImmediateMesh errors if surface_end() is called with no vertices, so only
 	# finish the surface when at least one line was drawn.
